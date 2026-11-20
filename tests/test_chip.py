@@ -89,3 +89,33 @@ class Rows(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClearOfChip(unittest.TestCase):
+    USABLE = (0, 25, 1080, 1895)            # portrait screen under a 25pt menu bar
+    BOTTOM_CHIP = (10, 1858, 1060, 52)       # 10pt above the screen's bottom edge
+
+    def test_a_filled_window_stops_above_a_chip_at_the_bottom(self):
+        self.assertEqual(chip.clear_of_chip((0, 25, 1080, 1895), self.BOTTOM_CHIP, self.USABLE, 10),
+                         (0, 25, 1080, 1823))
+
+    def test_a_tile_with_a_margin_still_counts_as_reaching_the_edge(self):
+        self.assertEqual(chip.clear_of_chip((8, 960, 1064, 952), self.BOTTOM_CHIP, self.USABLE, 10),
+                         (8, 960, 1064, 888))
+
+    def test_a_window_placed_over_the_chip_by_hand_stays(self):
+        self.assertIsNone(chip.clear_of_chip((100, 1500, 600, 380), self.BOTTOM_CHIP, self.USABLE, 10))
+
+    def test_a_window_clear_of_the_chip_is_left_alone(self):
+        self.assertIsNone(chip.clear_of_chip((0, 25, 1080, 1823), self.BOTTOM_CHIP, self.USABLE, 10))
+
+    def test_a_window_on_another_screen_is_left_alone(self):
+        self.assertIsNone(chip.clear_of_chip((1080, 25, 1920, 1895), self.BOTTOM_CHIP, self.USABLE, 10))
+
+    def test_a_chip_at_the_top_pushes_the_window_down(self):
+        top_chip = (10, 35, 1060, 52)
+        self.assertEqual(chip.clear_of_chip((0, 25, 1080, 1895), top_chip, self.USABLE, 10),
+                         (0, 97, 1080, 1823))
+
+    def test_never_squeezes_a_window_to_nothing(self):
+        self.assertIsNone(chip.clear_of_chip((0, 1800, 1080, 120), self.BOTTOM_CHIP, self.USABLE, 10))

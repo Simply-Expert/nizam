@@ -203,6 +203,15 @@ def _legend(counts: dict) -> str:
     return " · ".join(SEGMENTS[k][3].format(n=counts.get(k, 0)) for k in _shown(counts))
 
 
+def _keepclear():
+    """The window guard, or None in a venv from before it needed ApplicationServices."""
+    try:
+        from . import keepclear
+    except ImportError:
+        return None
+    return keepclear
+
+
 def _bundled() -> bool:
     return NSBundle.mainBundle().bundleIdentifier() == BUNDLE_ID
 
@@ -840,6 +849,7 @@ class AppDelegate(NSObject):
     chip_root = objc.ivar()
     chip_x = objc.ivar()
     chip_cards = objc.ivar()
+    window_guard = objc.ivar()
 
     def initWithBoard_port_(self, board, port):
         self = objc.super(AppDelegate, self).init()
@@ -876,6 +886,8 @@ class AppDelegate(NSObject):
             self.badge.orderFrontRegardless()
         if self.board.persist.data["prefs"].get("chip"):
             self.chip.orderFrontRegardless()
+        if self.board.persist.data["prefs"].get("chip_clear"):
+            self._window_guard(True)
         NSNotificationCenter.defaultCenter().addObserver_selector_name_object_(
             self, "screensChanged:", "NSApplicationDidChangeScreenParametersNotification", None)
         if _bundled():
@@ -1390,6 +1402,23 @@ class AppDelegate(NSObject):
             self.hide_chip_list()
             self.chip.orderOut_(None)
 
+    def toggleChipClear_(self, _):
+        on = not self.board.persist.data["prefs"].get("chip_clear")
+        self.board.persist.set_pref("chip_clear", on)
+        self._window_guard(on)
+
+    @objc.python_method
+    def _window_guard(self, on):
+        kc = _keepclear()
+        if kc is None:
+            return
+        if self.window_guard is None:
+            self.window_guard = kc.WindowGuard.alloc().initWithPanel_gap_(self.chip, CHIP_MARGIN)
+        if on:
+            self.window_guard.start()
+        else:
+            self.window_guard.stop()
+
     def statusClicked_(self, sender):
         ev = NSApp.currentEvent()
         if ev is not None and ev.type() == 3:   # right mouse down
@@ -1414,6 +1443,12 @@ class AppDelegate(NSObject):
         team = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("Team chip", "toggleChip:", "")
         team.setState_(1 if self.board.persist.data["prefs"].get("chip") else 0)
         menu.addItem_(team)
+        if _keepclear() and self.board.persist.data["prefs"].get("chip"):
+            clear = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+                "Windows stop at the chip", "toggleChipClear:", "")
+            clear.setState_(1 if self.board.persist.data["prefs"].get("chip_clear") else 0)
+            clear.setIndentationLevel_(1)
+            menu.addItem_(clear)
         pinned = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("Keep board open", "togglePinned:", "")
         pinned.setState_(1 if self._pinned() else 0)
         menu.addItem_(pinned)

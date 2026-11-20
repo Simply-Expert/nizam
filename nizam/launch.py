@@ -15,9 +15,27 @@ QUIT_FLAG = NIZAM_DIR / "app.quit"
 LAUNCH_AGENT = os.path.expanduser("~/Library/LaunchAgents/co.nizam.app.plist")
 BUNDLE_ID = "co.nizam.app"
 APP_BUNDLE = NIZAM_DIR / "Nizam.app"
+APP_EXE = APP_BUNDLE / "Contents" / "MacOS" / "Nizam"
+VENV_PYTHON = NIZAM_DIR / "venv" / "bin" / "python"
 NOTIFICATION_SOUND = "Bottle"   # the lowest-pitched of the system alert sounds
 LSREGISTER = ("/System/Library/Frameworks/CoreServices.framework/Frameworks/"
               "LaunchServices.framework/Support/lsregister")
+
+
+def _python_lib(exe: Path) -> str | None:
+    out = subprocess.run(["otool", "-L", str(exe)], capture_output=True, text=True).stdout
+    return next((line.split(" (")[0].strip() for line in out.splitlines()[1:]
+                 if "/Python.framework/" in line), None)
+
+
+def _stable_lib(path: str) -> str:
+    """Homebrew's opt/ path for a library inside a versioned keg, which a patch upgrade keeps valid."""
+    prefix, sep, rest = path.partition("/Cellar/")
+    if not sep or rest.count("/") < 2:
+        return path
+    formula, _version, inner = rest.split("/", 2)
+    stable = f"{prefix}/opt/{formula}/{inner}"
+    return stable if os.path.exists(stable) else path
 
 
 def app_bundle(venv_python: Path) -> Path | None:
@@ -26,14 +44,16 @@ def app_bundle(venv_python: Path) -> Path | None:
     src = Path(os.path.realpath(venv_python)).parents[1] / "Resources/Python.app/Contents/MacOS/Python"
     if not src.exists():
         return None
-    exe = APP_BUNDLE / "Contents" / "MacOS" / "Nizam"
+    exe = APP_EXE
+    lib = _python_lib(src)
+    stable_lib = _stable_lib(lib) if lib else ""
     plist_path = APP_BUNDLE / "Contents" / "Info.plist"
     sound_src = Path(f"/System/Library/Sounds/{NOTIFICATION_SOUND}.aiff")
     # A notification's named sound is reliably found only inside the app's own bundle.
     sound = APP_BUNDLE / "Contents" / "Resources" / sound_src.name
     info = {"CFBundleIdentifier": BUNDLE_ID, "CFBundleName": "Nizam", "CFBundleDisplayName": "Nizam",
             "CFBundleExecutable": "Nizam", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1",
-            "LSUIElement": True, "NizamPython": str(src), "NizamSound": sound_src.name}
+            "LSUIElement": True, "NizamPython": str(src), "NizamPythonLib": stable_lib, "NizamSound": sound_src.name}
     try:
         with open(plist_path, "rb") as f:
             if plistlib.load(f) == info and exe.exists() and (sound.exists() or not sound_src.exists()):
@@ -45,6 +65,9 @@ def app_bundle(venv_python: Path) -> Path | None:
     try:
         exe.parent.mkdir(parents=True)
         shutil.copy2(src, exe)
+        if lib and stable_lib != lib:
+            # The login item starts this copy directly, so it must outlive the keg it was copied from.
+            subprocess.run(["install_name_tool", "-change", lib, stable_lib, str(exe)], capture_output=True)
         if sound_src.exists():
             sound.parent.mkdir()
             shutil.copyfile(sound_src, sound)   # copy2 would carry SIP's restricted flag, which is refused
@@ -72,9 +95,11 @@ def set_login(on: bool) -> None:
             pass
         return
     root = Path(__file__).resolve().parents[1]
+    # Started through the venv's python, macOS would credit python with the permissions given to Nizam.
+    program = APP_EXE if APP_EXE.exists() else VENV_PYTHON
     plist = {
         "Label": BUNDLE_ID,
-        "ProgramArguments": [str(NIZAM_DIR / "venv" / "bin" / "python"), "-m", "nizam", "app"],
+        "ProgramArguments": [str(program), "-m", "nizam", "app"],
         "WorkingDirectory": str(root),
         "RunAtLoad": True,
         # Brought back after a crash, not after Quit (which exits 0).
@@ -82,6 +107,9 @@ def set_login(on: bool) -> None:
         "StandardOutPath": str(NIZAM_DIR / "app.log"),
         "StandardErrorPath": str(NIZAM_DIR / "app.log"),
     }
+    if program == APP_EXE:
+        # How a venv's own launcher points the interpreter at the venv.
+        plist["EnvironmentVariables"] = {"__PYVENV_LAUNCHER__": str(VENV_PYTHON)}
     os.makedirs(os.path.dirname(LAUNCH_AGENT), exist_ok=True)
     with open(LAUNCH_AGENT, "wb") as f:
         plistlib.dump(plist, f)

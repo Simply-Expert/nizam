@@ -19,9 +19,17 @@ VENV = NIZAM_DIR / "venv"
 VENV_PY = VENV / "bin" / "python"
 
 
-def _venv_ok() -> bool:
+PACKAGES = ["pyobjc-framework-Cocoa", "pyobjc-framework-WebKit",
+            "pyobjc-framework-UserNotifications", "pyobjc-framework-ApplicationServices"]
+
+
+def _venv_has(modules: str) -> bool:
     return VENV_PY.exists() and subprocess.run(
-        [str(VENV_PY), "-c", "import AppKit, WebKit, UserNotifications"], capture_output=True).returncode == 0
+        [str(VENV_PY), "-c", f"import {modules}"], capture_output=True).returncode == 0
+
+
+def _venv_ok() -> bool:
+    return _venv_has("AppKit, WebKit, UserNotifications")
 
 
 def _seed_python() -> str | None:
@@ -30,7 +38,11 @@ def _seed_python() -> str | None:
 
 
 def ensure_venv() -> bool:
+    if _venv_has("AppKit, WebKit, UserNotifications, ApplicationServices"):
+        return True
     if _venv_ok():
+        # Only a package a newer Nizam added is missing, and the app runs without it.
+        subprocess.run([str(VENV_PY), "-m", "pip", "install", "--quiet", *PACKAGES], check=False)
         return True
     seed = _seed_python()
     if not seed:
@@ -38,9 +50,7 @@ def ensure_venv() -> bool:
     print(f"→ creating {VENV} and installing PyObjC (one-time)…")
     # --clear: a venv whose Python was upgraded away keeps dangling links that a plain rebuild leaves in place.
     subprocess.run([seed, "-m", "venv", "--clear", str(VENV)], check=False)
-    subprocess.run([str(VENV_PY), "-m", "pip", "install", "--quiet",
-                    "pyobjc-framework-Cocoa", "pyobjc-framework-WebKit",
-                    "pyobjc-framework-UserNotifications"], check=False)
+    subprocess.run([str(VENV_PY), "-m", "pip", "install", "--quiet", *PACKAGES], check=False)
     return _venv_ok()
 
 

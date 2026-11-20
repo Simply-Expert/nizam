@@ -85,3 +85,27 @@ def rows(snap: dict, root: str, cards: dict | None = None) -> list[dict]:
         out = out[:ROWS_MAX] + [{"id": None, "title": f"+{more} more", "sub": "Open the board"}]
     return out
 
+
+
+EDGE_TOLERANCE = 24   # macOS tiling leaves a small margin, so "reaches the edge" is approximate
+MIN_WINDOW_H = 120
+
+
+def clear_of_chip(win: tuple, chip_rect: tuple, usable: tuple, gap: float) -> tuple | None:
+    """Rects are (x, y, w, h), y down. Only a window reaching the screen edge past the chip (a fill or
+    a tile) is pulled back; one placed over the chip by hand stays."""
+    wx, wy, ww, wh = win
+    cx, cy, cw, ch = chip_rect
+    ux, uy, uw, uh = usable
+    if wx >= cx + cw or wx + ww <= cx or wy >= cy + ch or wy + wh <= cy:
+        return None
+    if cy + ch / 2 > uy + uh / 2:
+        if wy + wh < uy + uh - EDGE_TOLERANCE:
+            return None
+        h = cy - gap - wy
+        return (wx, wy, ww, h) if h >= MIN_WINDOW_H else None
+    if wy > uy + EDGE_TOLERANCE:
+        return None
+    top = cy + ch + gap
+    h = wy + wh - top
+    return (wx, top, ww, h) if h >= MIN_WINDOW_H else None

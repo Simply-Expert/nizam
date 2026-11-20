@@ -22,6 +22,24 @@ class Login(unittest.TestCase):
         with open(self.plist, "rb") as f:
             self.assertEqual(plistlib.load(f)["KeepAlive"], {"SuccessfulExit": False})
 
+    def test_the_login_item_starts_nizam_app_itself_so_permissions_are_nizams(self):
+        exe = Path(tempfile.mkdtemp()) / "Nizam"
+        exe.touch()
+        with mock.patch.object(L, "APP_EXE", exe):
+            L.set_login(True)
+        with open(self.plist, "rb") as f:
+            plist = plistlib.load(f)
+        self.assertEqual(plist["ProgramArguments"][0], str(exe))
+        self.assertEqual(plist["EnvironmentVariables"], {"__PYVENV_LAUNCHER__": str(L.VENV_PYTHON)})
+
+    def test_without_nizam_app_the_login_item_starts_the_venv(self):
+        with mock.patch.object(L, "APP_EXE", Path(tempfile.mkdtemp()) / "missing"):
+            L.set_login(True)
+        with open(self.plist, "rb") as f:
+            plist = plistlib.load(f)
+        self.assertEqual(plist["ProgramArguments"][0], str(L.VENV_PYTHON))
+        self.assertNotIn("EnvironmentVariables", plist)
+
     def test_launchd_is_left_alone_while_an_app_runs(self):
         with mock.patch.object(L, "app_running", lambda: True), mock.patch.object(L.subprocess, "run") as run:
             self.assertFalse(L.start_with_launchd())
@@ -39,6 +57,22 @@ class Login(unittest.TestCase):
             L.set_login(False)
         run.assert_not_called()
         self.assertFalse(L.login_enabled())
+
+
+class StableLib(unittest.TestCase):
+    def test_a_homebrew_keg_path_becomes_its_opt_path(self):
+        root = Path(tempfile.mkdtemp())
+        stable = root / "opt/python@3.15/Frameworks/Python.framework/Versions/3.15/Python"
+        stable.parent.mkdir(parents=True)
+        stable.touch()
+        keg = f"{root}/Cellar/python@3.15/3.15.0/Frameworks/Python.framework/Versions/3.15/Python"
+        self.assertEqual(L._stable_lib(keg), str(stable))
+
+    def test_other_paths_stay(self):
+        path = "/Library/Frameworks/Python.framework/Versions/3.15/Python"
+        self.assertEqual(L._stable_lib(path), path)
+        missing = "/nowhere/Cellar/python@3.15/3.15.0/Frameworks/Python.framework/Versions/3.15/Python"
+        self.assertEqual(L._stable_lib(missing), missing)
 
 
 if __name__ == "__main__":
