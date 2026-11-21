@@ -87,6 +87,24 @@ class Rows(unittest.TestCase):
         self.assertEqual(got[-1]["title"], "+4 more")
 
 
+class Layout(unittest.TestCase):
+    def seg(self, name, state="quiet"):
+        return {"name": name, "state": state, "compact": state == "quiet"}
+
+    def widths(self, agents, width):
+        return [round(x1 - x0) for _, x0, x1 in chip.layout(agents, width, lambda a: 100, 46, 4, 1.0)]
+
+    def test_quiet_agents_show_their_name_when_the_strip_has_room(self):
+        self.assertEqual(self.widths([self.seg("a"), self.seg("b")], 1000), [100, 100])
+
+    def test_quiet_agents_shrink_to_the_avatar_when_busy_agents_need_the_room(self):
+        agents = [self.seg("a"), self.seg("b"), self.seg("c", "working"), self.seg("d", "working")]
+        self.assertEqual(self.widths(agents, 500)[:2], [46, 46])
+
+    def test_busy_agents_share_what_named_quiet_agents_leave(self):
+        self.assertEqual(self.widths([self.seg("a"), self.seg("b", "working")], 600), [100, 484])
+
+
 if __name__ == "__main__":
     unittest.main()
 

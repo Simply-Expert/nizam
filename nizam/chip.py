@@ -86,6 +86,26 @@ def rows(snap: dict, root: str, cards: dict | None = None) -> list[dict]:
     return out
 
 
+def layout(agents: list[dict], width: float, named_w, compact_w: float, gap: float, needs_weight: float,
+           full_min: float = 180) -> list[tuple]:
+    """(agent, x0, x1) per segment. Quiet agents show their name while the strip has room for it and
+    shrink to the avatar only when it does not; busy agents share whatever is left."""
+    if not agents:
+        return []
+    quiet = [a for a in agents if a["compact"]]
+    room = width - 12 - gap * (len(agents) - 1)
+    named = sum(named_w(a) for a in quiet) + full_min * (len(agents) - len(quiet)) <= room
+    quiet_w = [named_w(a) if named else compact_w for a in quiet]
+    weight = lambda a: needs_weight if a["state"] == "needs" else 1
+    weights = sum(weight(a) for a in agents if not a["compact"])
+    free = room - sum(quiet_w)
+    spans, x, q = [], 6.0, iter(quiet_w)
+    for a in agents:
+        w = next(q) if a["compact"] else free * weight(a) / weights
+        spans.append((a, x, x + w))
+        x += w + gap
+    return spans
+
 
 EDGE_TOLERANCE = 24   # macOS tiling leaves a small margin, so "reaches the edge" is approximate
 MIN_WINDOW_H = 120

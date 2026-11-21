@@ -605,6 +605,11 @@ def _draw_text(s, rect, size, weight, color):
     }).drawInRect_(rect)
 
 
+def _text_size(s, size, weight):
+    return NSAttributedString.alloc().initWithString_attributes_(s, {
+        NSFontAttributeName: NSFont.systemFontOfSize_weight_(size, weight)}).size()
+
+
 def _draw_centered(s, cx, cy, size, weight, color):
     """Centres the capitals on (cx, cy), not the line box, which carries descender room below."""
     font = NSFont.systemFontOfSize_weight_(size, weight)
@@ -644,19 +649,10 @@ class TeamChipView(NSView):
 
     @objc.python_method
     def _layout(self):
-        agents = list(self.agents)
-        if not agents:
-            return []
-        b = self.bounds()
-        compact = sum(a["compact"] for a in agents)
-        weights = sum(CHIP_NEEDS_WEIGHT if a["state"] == "needs" else 1 for a in agents if not a["compact"])
-        free = b.size.width - 12 - compact * CHIP_COMPACT_W - CHIP_GAP * (len(agents) - 1)
-        spans, x = [], 6.0
-        for a in agents:
-            w = CHIP_COMPACT_W if a["compact"] else free * (CHIP_NEEDS_WEIGHT if a["state"] == "needs" else 1) / weights
-            spans.append((a, x, x + w))
-            x += w + CHIP_GAP
-        return spans
+        def named_w(a):
+            return CHIP_AV + 27 + _text_size(a["name"], 13, NSFontWeightSemibold).width
+        return chip.layout(list(self.agents), self.bounds().size.width, named_w, CHIP_COMPACT_W, CHIP_GAP,
+                           CHIP_NEEDS_WEIGHT)
 
     @objc.python_method
     def _span_at(self, event):
@@ -701,6 +697,10 @@ class TeamChipView(NSView):
                     NSBezierPath.bezierPathWithOvalInRect_(bubble).fill()
                     _draw_centered(str(a["due"]), bubble.origin.x + 8, bubble.origin.y + 8, 10,
                                    NSFontWeightSemibold, NSColor.whiteColor())
+                if x1 - x0 > CHIP_COMPACT_W:
+                    tx = av.origin.x + CHIP_AV + 9
+                    _draw_text(a["name"], NSMakeRect(tx, mid - 9, x1 - tx, 18), 13, NSFontWeightSemibold,
+                               NSColor.secondaryLabelColor())
                 continue
             dot = NSBezierPath.bezierPathWithOvalInRect_(NSMakeRect(av.origin.x + CHIP_AV - 10, av.origin.y - 1, 11, 11))
             CHIP_STATE_COLORS[a["state"]]().setFill()
@@ -1090,15 +1090,14 @@ class AppDelegate(NSObject):
     @objc.python_method
     def _sync_chip_list(self):
         a = next((a for a in self.chip_view.agents if a["root"] == self.chip_root), None) if self.snap else None
-        rows = chip.rows(self.snap, self.chip_root, self.chip_cards) if a else []
-        if a:
-            rows = [{"id": None, "new": a["root"], "icon": "new", "title": "New session", "sub": f"Start Claude in {a['name']}"}] + rows
-        if not rows:
+        if not a:
             self.chip.removeChildWindow_(self.chip_list_panel)
             self.chip_list_panel.orderOut_(None)
             return
+        new = {"id": None, "new": a["root"], "icon": "new", "title": "New session", "sub": f"Start Claude in {a['name']}"}
+        rows = chip.rows(self.snap, self.chip_root, self.chip_cards)
         v = self.chip_list_view
-        v.bucket, v.head, v.rows = CHIP, a["name"], [{**r, CHIP: True} for r in rows]
+        v.bucket, v.head, v.rows = CHIP, a["name"], [{**r, CHIP: True} for r in rows + [new]]
         h = v.desired_height()
         frame = self.chip.frame()
         screen = (self.chip.screen() or NSScreen.mainScreen()).visibleFrame()
@@ -1107,6 +1106,7 @@ class AppDelegate(NSObject):
         y = frame.origin.y + CHIP_H + 4
         if y + h > screen.origin.y + screen.size.height:
             y = frame.origin.y - 4 - h
+            v.rows = v.rows[-1:] + v.rows[:-1]   # New session stays nearest the chip
         self.chip_list_panel.setFrame_display_(NSMakeRect(x, y, CHIP_LIST_W, h), True)
         v.setNeedsDisplay_(True)
         if self.chip_list_panel.parentWindow() is None:
