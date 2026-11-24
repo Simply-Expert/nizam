@@ -35,7 +35,7 @@ from UserNotifications import (
 from WebKit import WKWebView, WKWebViewConfiguration, WKUserContentController
 import objc
 
-from . import chip, providers, telegram, terminal, triage, update
+from . import chip, peers, providers, telegram, terminal, triage, update
 from .paths import NIZAM_DIR, ensure_dirs
 from .cli import start_update
 from .launch import BUNDLE_ID, NOTIFICATION_SOUND, PID_FILE, QUIT_FLAG, app_running, login_enabled, set_login
@@ -922,7 +922,7 @@ class AppDelegate(NSObject):
                 self.performSelectorOnMainThread_withObject_waitUntilDone_("quit:", None, False)
                 return
             try:
-                self.snap = self.board.snapshot()
+                self.snap = peers.merge(self.board.snapshot())
             except Exception as e:  # keep the loop alive no matter what
                 sys.stderr.write(f"refresh failed: {e}\n")
             else:
@@ -1205,22 +1205,36 @@ class AppDelegate(NSObject):
         s = row.get("session")
         if not s:
             return
-        self.board.persist.star(s["id"], not s["starred"])
-        self.board.invalidate()
+        if not self._on_peer(["api", "sessions", s["id"], "star"], {"on": not s["starred"]}):
+            self.board.persist.star(s["id"], not s["starred"])
+            self.board.invalidate()
         self.hide_list()
         self.hide_chip_list()
 
     @objc.python_method
     def _open_session(self, s):
         prefs = self.board.persist.data["prefs"]
+        if self._on_peer(["api", "sessions", s["id"], "open"], {}):
+            return
         threading.Thread(target=terminal.open_session, daemon=True,
                          args=(s, terminal.terminal_for(prefs), False, terminal.remote_for(prefs))).start()
+
+    @objc.python_method
+    def _on_peer(self, parts, body):
+        """Hand an action on another Mac's item to that Mac; False when the item is this Mac's."""
+        fwd = peers.route(parts, body)
+        if fwd:
+            launcher = terminal.terminal_for(self.board.persist.data["prefs"])
+            threading.Thread(target=peers.forward, args=fwd, kwargs={"launcher": launcher}, daemon=True).start()
+        return bool(fwd)
 
     @objc.python_method
     def _start_session(self, cwd):
         prefs = self.board.persist.data["prefs"]
         mode = (prefs.get("last_start") or {}).get("permission_mode") or "acceptEdits"
         self.board.persist.set_pref("last_start", {"cwd": cwd, "permission_mode": mode, "at": time.time()})
+        if self._on_peer(["api", "start"], {"cwd": cwd, "prompt": "", "permission_mode": mode}):
+            return
         threading.Thread(target=terminal.start, daemon=True, kwargs={
             "cwd": cwd, "permission_mode": mode, "launcher": prefs.get("launcher", "Terminal"),
             "remote": terminal.remote_for(prefs)}).start()

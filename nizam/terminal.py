@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import time
@@ -363,6 +364,45 @@ end tell"""
 DESKTOP = "Claude"
 TERMINALS = ("Terminal", "Ghostty")
 LAUNCHERS = (*TERMINALS, DESKTOP)
+# For another Mac: sessions run detached in tmux and that Mac attaches over SSH.
+TMUX = "tmux"
+TMUX_SOCKET = "nizam"
+
+
+def tmux_name(session_id: str) -> str:
+    return "nizam-" + session_id[:8]
+
+
+def tmux_exe() -> str | None:
+    from .runner import login_path
+    return shutil.which("tmux", path=login_path())
+
+
+def tmux_has(name: str) -> bool:
+    exe = tmux_exe()
+    if not exe:
+        return False
+    return subprocess.run([exe, "-L", TMUX_SOCKET, "has-session", "-t", f"={name}"], env=clean_env(),
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=5).returncode == 0
+
+
+def tmux_kill(name: str) -> None:
+    exe = tmux_exe()
+    if exe:
+        subprocess.run([exe, "-L", TMUX_SOCKET, "kill-session", "-t", f"={name}"], env=clean_env(),
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+
+
+def _tmux_new(name: str, shell_cmd: str, cwd: str | None) -> bool:
+    """Its own socket, so the tmux server is always one Nizam started in the logged-in session:
+    one started over SSH could not read the login keychain, and claude would be signed out."""
+    exe = tmux_exe()
+    if not exe or tmux_has(name):
+        return False
+    r = subprocess.run([exe, "-L", TMUX_SOCKET, "new-session", "-d", "-s", name, "-x", "200", "-y", "50",
+                        "-c", cwd or str(Path.home()), "/bin/zsh", "-lic", f"{shell_cmd}; exec /bin/zsh -l"],
+                       env=clean_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    return r.returncode == 0
 
 
 def has_display() -> bool:
@@ -387,28 +427,30 @@ def terminal_for(prefs: dict) -> str:
 
 
 def run_in_new_terminal(shell_cmd: str, paste_only: bool = False, launcher: str = "Terminal",
-                        cwd: str | None = None) -> None:
+                        cwd: str | None = None, session_id: str | None = None) -> bool:
     """Open a new terminal window running shell_cmd. With paste_only the
     command is placed in the zsh line buffer for the user to review."""
+    if launcher == TMUX:
+        return bool(session_id) and _tmux_new(tmux_name(session_id), shell_cmd, cwd)
     if launcher == "Ghostty":
         if _ghostty_new_window(shell_cmd, run=not paste_only):
-            return
+            return True
         subprocess.Popen(["open", "-a", "Ghostty"], env=clean_env(), **_DETACHED)
-        return
+        return True
     if paste_only:
         shell_cmd = "print -z -- " + "'" + shell_cmd.replace("'", "'\\''") + "'"
     lit = json.dumps(shell_cmd, ensure_ascii=False)   # AppleScript shares JSON's escapes
     _osascript('tell application "Terminal" to activate',
                f'tell application "Terminal" to do script {lit}')
+    return True
 
 
 def resume(session_id: str, cwd: str, paste_only: bool = False, launcher: str = "Terminal",
            provider: str | None = None, remote: str | None = None) -> bool:
     if not _SAFE_ID.match(session_id):
         return False
-    run_in_new_terminal(f"cd {shlex.quote(cwd)} && {providers.get(provider).resume_command(session_id, remote)}",
-                        paste_only, launcher, cwd)
-    return True
+    return run_in_new_terminal(f"cd {shlex.quote(cwd)} && {providers.get(provider).resume_command(session_id, remote)}",
+                               paste_only, launcher, cwd, session_id)
 
 
 def open_session(s: dict, launcher: str = "Terminal", paste_only: bool = False, remote: str | None = None) -> bool:
@@ -454,10 +496,10 @@ def start(cwd: str, prompt: str = "", permission_mode: str = "acceptEdits",
             wt = Path(root).parent / f"{Path(root).name}-{stamp}"
             shell = (f"git -C {shlex.quote(root)} worktree add -b {p.name}/{stamp} {shlex.quote(str(wt))} "
                      f"&& cd {shlex.quote(str(wt))} && {cmd}")
-            run_in_new_terminal(shell, paste_only, launcher, str(wt.parent))
-            return sid
-    run_in_new_terminal(f"cd {shlex.quote(cwd)} && {cmd}", paste_only, launcher, cwd)
-    return sid
+            ok = run_in_new_terminal(shell, paste_only, launcher, str(wt.parent), sid)
+            return sid if ok else None
+    ok = run_in_new_terminal(f"cd {shlex.quote(cwd)} && {cmd}", paste_only, launcher, cwd, sid)
+    return sid if ok else None
 
 
 def git_root(cwd: str) -> str | None:

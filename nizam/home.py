@@ -92,7 +92,22 @@ def _upcoming(snap: dict, now: float) -> tuple[list[dict], int]:
     return out, max(0, len(routines) - UPCOMING_ROUTINES)
 
 
-def build(snap: dict, tri: dict, runs: list[dict], now: float) -> dict:
+def build(snap: dict, tri: dict, runs: list[dict], now: float, others: list[dict] = ()) -> dict:
+    """others: Recent as other Macs built it from their own runs."""
     upcoming, more = _upcoming(snap, now)
-    return {"queue": _queue(snap, tri), "recent": _recent(snap, runs, now), "upcoming": upcoming,
-            "upcoming_more": more}
+    return {"queue": _queue(snap, tri), "recent": _merge_recent(_recent(snap, runs, now), others),
+            "upcoming": upcoming, "upcoming_more": more}
+
+
+def _merge_recent(recent: dict, others: list[dict]) -> dict:
+    if not others:
+        return recent
+    out = {**recent}
+    for o in others:
+        for k in ("total", "quiet", "ok", "found", "failed", "running", "routines"):
+            out[k] = out.get(k, 0) + (o.get(k) or 0)
+        out["notable"] = out["notable"] + (o.get("notable") or [])
+        out["clean"] = out["clean"] + (o.get("clean") or [])
+    out["notable"] = sorted(out["notable"], key=lambda i: (STATES.index(i["state"]), -i["at"]))[:RECENT_MAX]
+    out["clean"].sort(key=lambda i: i["name"].lower())
+    return out

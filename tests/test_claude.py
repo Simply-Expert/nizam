@@ -469,7 +469,7 @@ class Launch(unittest.TestCase):
                              launcher="Ghostty")
         self.run.assert_called_once_with(
             f"cd '/w/my agent' && claude --session-id {sid} --permission-mode plan 'it'\"'\"'s time'",
-            True, "Ghostty", "/w/my agent")
+            True, "Ghostty", "/w/my agent", sid)
 
     def test_start_modes(self):
         for mode, flag in (("acceptEdits", " --permission-mode acceptEdits"), ("auto", " --permission-mode auto"),
@@ -482,14 +482,15 @@ class Launch(unittest.TestCase):
     def test_start_in_a_worktree(self):
         with mock.patch.object(terminal, "git_root", lambda cwd: "/w/repo"):
             sid = terminal.start("/w/repo/sub", worktree=True)
-        shell, _, _, where = self.run.call_args.args
+        shell, _, _, where, _ = self.run.call_args.args
         self.assertRegex(shell, r"^git -C /w/repo worktree add -b claude/(\d{8}-\d{6}) /w/repo-\1 "
                                 rf"&& cd /w/repo-\1 && claude --session-id {sid} --permission-mode acceptEdits$")
         self.assertEqual(where, "/w")
 
     def test_resume(self):
         self.assertTrue(terminal.resume(SID, "/w/my agent"))
-        self.run.assert_called_once_with(f"cd '/w/my agent' && claude --resume {SID}", False, "Terminal", "/w/my agent")
+        self.run.assert_called_once_with(f"cd '/w/my agent' && claude --resume {SID}", False, "Terminal", "/w/my agent",
+                                         SID)
         self.assertFalse(terminal.resume("x; rm -rf ~", "/w"))
 
     def test_remote_control_goes_first_and_needs_a_claude_ai_sign_in(self):

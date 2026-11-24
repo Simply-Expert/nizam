@@ -1,0 +1,273 @@
+"""Other Macs on this board: each runs its own Nizam, reached through an SSH tunnel.
+
+The tunnel forwards a local unix socket to the other Nizam's port, so only this
+user's processes can reach it and SSH's key is the pairing. Its board is polled
+in the background and merged in with every id, root and folder prefixed
+"@<name>:", so the page needs nothing new to act on it: a POST that names a
+prefixed value is sent to that Mac with the prefixes taken off. Sessions there
+run in tmux, and opening one here attaches to it over SSH.
+"""
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import re
+import shlex
+import signal
+import socket
+import subprocess
+import threading
+import time
+from . import terminal
+from .paths import NIZAM_DIR
+
+PEERS_DIR = NIZAM_DIR / "peers"
+POLL_SECS = 5
+STALE_SECS = 300           # past this the other Mac's cards leave the board
+TIMEOUT = 15
+SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10",
+            "-o", "ServerAliveCountMax=3"]
+FORWARDED = {("sessions",), ("start",), ("agents", "set"), ("agents", "wake"), ("agents", "sleep"),
+             ("routines",), ("requests",)}
+_peers: dict[str, "Peer"] = {}
+_lock = threading.Lock()
+
+
+def prefix(name: str) -> str:
+    return f"@{name}:"
+
+
+class _UnixConnection(http.client.HTTPConnection):
+    def __init__(self, path: str, port: int) -> None:
+        super().__init__("127.0.0.1", port, timeout=TIMEOUT)
+        self.sock_path = path
+
+    def connect(self) -> None:
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.sock_path)
+
+
+class Peer:
+    def __init__(self, name: str, ssh: str, port: int = 7331) -> None:
+        self.name, self.ssh, self.port = name, ssh, port
+        self.sock = PEERS_DIR / f"{name}.sock"
+        self.board: dict | None = None
+        self.fetched = 0.0
+        self.error = ""
+        self.tunnel: subprocess.Popen | None = None
+        self.stopped = threading.Event()
+        self.poke = threading.Event()
+
+    def start(self) -> None:
+        threading.Thread(target=self._loop, name=f"peer-{self.name}", daemon=True).start()
+
+    def stop(self) -> None:
+        self.stopped.set()
+        self.poke.set()
+
+    def _end_tunnel(self) -> None:
+        if self.tunnel and self.tunnel.poll() is None:
+            self.tunnel.terminate()
+        # An ssh left behind by a Nizam that quit still holds the old socket.
+        pidfile = self.sock.with_suffix(".pid")
+        try:
+            pid = int(pidfile.read_text())
+            if "ssh" in subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True).stdout:
+                os.kill(pid, signal.SIGTERM)
+        except (OSError, ValueError):
+            pass
+        pidfile.unlink(missing_ok=True)
+
+    def _open_tunnel(self) -> subprocess.Popen:
+        PEERS_DIR.mkdir(parents=True, exist_ok=True)
+        self._end_tunnel()
+        self.sock.unlink(missing_ok=True)
+        tunnel = self.tunnel = subprocess.Popen(
+            ["ssh", "-N", *SSH_OPTS, "-o", "ExitOnForwardFailure=yes", "-o", "StreamLocalBindMask=0177",
+             "-L", f"{self.sock}:127.0.0.1:{self.port}", self.ssh],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            env=terminal.clean_env(), start_new_session=True)
+        self.sock.with_suffix(".pid").write_text(str(tunnel.pid))
+        for _ in range(100):
+            if self.sock.exists() or tunnel.poll() is not None:
+                break
+            time.sleep(0.1)
+        return tunnel
+
+    def _tunnel_up(self) -> bool:
+        if self.tunnel and self.tunnel.poll() is None and self.sock.exists():
+            return True
+        if self.tunnel and self.tunnel.poll() is not None:
+            err = (self.tunnel.stderr.read() or b"").decode("utf-8", "replace").strip() if self.tunnel.stderr else ""
+            self.error = err.splitlines()[-1] if err else "The SSH connection closed"
+        return self._open_tunnel().poll() is None and self.sock.exists()
+
+    def _loop(self) -> None:
+        backoff = POLL_SECS
+        while not self.stopped.is_set():
+            try:
+                if not self._tunnel_up():
+                    raise OSError(self.error or "Could not reach it over SSH")
+                self.board = self.request("GET", "/api/board")
+                self.fetched, self.error, backoff = time.time(), "", POLL_SECS
+            except (OSError, ValueError, http.client.HTTPException) as e:
+                self.error = str(e) or type(e).__name__
+                backoff = min(backoff * 2, 60)
+                # An ssh that outlived a network change can keep running with nothing getting through.
+                self._end_tunnel()
+                self.tunnel = None
+            self.poke.wait(backoff)
+            self.poke.clear()
+        self._end_tunnel()
+
+    def request(self, method: str, path: str, body: dict | None = None) -> dict:
+        conn = _UnixConnection(str(self.sock), self.port)
+        try:
+            data = json.dumps(body or {}).encode("utf-8") if method == "POST" else None
+            # The other Nizam only answers its own host name; X-Nizam-Peer has it start sessions in tmux.
+            headers = {"Host": f"127.0.0.1:{self.port}", "X-Nizam-Peer": "1"}
+            if data is not None:
+                headers["Content-Type"] = "application/json"
+            conn.request(method, path, body=data, headers=headers)
+            r = conn.getresponse()
+            return json.loads(r.read().decode("utf-8") or "{}")
+        finally:
+            conn.close()
+
+    def status(self, now: float) -> dict:
+        return {"name": self.name, "ssh": self.ssh, "ok": bool(self.fetched) and now - self.fetched < 30,
+                "error": self.error, "seen": self.fetched or None}
+
+    def attach_command(self, tmux: str) -> str:
+        # Quoted even when plain: zsh there would expand a bare "=name" to a command's path.
+        remote = f"tmux -L {terminal.TMUX_SOCKET} attach -t '={tmux}'"
+        # SSH there gets a PATH without Homebrew, and tmux refuses a TERM it doesn't know (Ghostty's).
+        env = "PATH=/opt/homebrew/bin:/usr/local/bin:$PATH TERM=xterm-256color "
+        return f"ssh -t {shlex.quote(self.ssh)} {shlex.quote(env + remote)}"
+
+
+def configure(prefs: dict) -> None:
+    """Start, stop or keep the peers listed in prefs["peers"]: [{"name", "ssh", "port"?}]."""
+    want = {p["name"]: p for p in prefs.get("peers") or [] if p.get("name") and p.get("ssh")}
+    with _lock:
+        for name in list(_peers):
+            p = _peers[name]
+            w = want.get(name)
+            if not w or (w["ssh"], int(w.get("port") or 7331)) != (p.ssh, p.port):
+                p.stop()
+                del _peers[name]
+        for name, w in want.items():
+            if name not in _peers:
+                _peers[name] = Peer(name, w["ssh"], int(w.get("port") or 7331))
+                _peers[name].start()
+
+
+def stop_all() -> None:
+    with _lock:
+        for p in _peers.values():
+            p.stop()
+        _peers.clear()
+
+
+def _pre(name: str, v):
+    return f"{prefix(name)}{v}" if isinstance(v, str) and v else v
+
+
+def _rows(name: str, rows: list[dict], keys: tuple[str, ...]) -> list[dict]:
+    out = []
+    for r in rows:
+        r = {**r, "machine": name}
+        for k in keys:
+            r[k] = _pre(name, r.get(k))
+        out.append(r)
+    return out
+
+
+def merge(snap: dict, now: float | None = None) -> dict:
+    """The local board with every reachable peer's cards added, and peers' status for the page."""
+    now = now or time.time()
+    with _lock:
+        peers = list(_peers.values())
+    if not peers:
+        return snap
+    snap = {**snap, "peers": [p.status(now) for p in peers]}
+    for p in peers:
+        b = p.board
+        if not b or now - p.fetched > STALE_SECS:
+            continue
+        n = p.name
+        snap["agents"] = snap["agents"] + [
+            {**a, "areas": [{**x, "path": _pre(n, x.get("path"))} for x in a.get("areas", [])],
+             "base_name": a.get("display_name"), "display_name": f"{a.get('display_name')} · {n}",
+             "display": f"{n}:{a.get('display')}"}
+            for a in _rows(n, b.get("agents", []), ("root",))]
+        snap["sessions"] = snap["sessions"] + [{**s, "agent_name": f"{s.get('agent_name')} · {n}"}
+                                               for s in _rows(n, b.get("sessions", []), ("id", "agent", "cwd"))]
+        snap["followups"] = snap.get("followups", []) + _rows(n, b.get("followups", []),
+                                                              ("id", "agent", "cwd", "session_id"))
+        snap["routines"] = snap.get("routines", []) + [
+            {**r, **{k: r.get(k) and {**r[k], "session_id": _pre(n, r[k].get("session_id"))}
+                     for k in ("last", "attention")}}
+            for r in _rows(n, b.get("routines", []), ("id", "agent", "cwd", "file"))]
+        snap["requests"] = snap.get("requests", []) + _rows(n, b.get("requests", []),
+                                                            ("id", "agent", "cwd", "from_root", "session_id"))
+        snap["agent_order"] = snap.get("agent_order", []) + [
+            _pre(n, r) for r in b.get("agent_order", []) if _pre(n, r) not in snap.get("agent_order", [])]
+    return snap
+
+
+def recents(now: float | None = None) -> list[dict]:
+    """Each reachable peer's Home "Recent", its routine ids and agents prefixed like its cards."""
+    now = now or time.time()
+    with _lock:
+        peers = list(_peers.values())
+    out = []
+    for p in peers:
+        r = ((p.board or {}).get("home") or {}).get("recent")
+        if not r or now - p.fetched > STALE_SECS:
+            continue
+        out.append({**r, **{k: _rows(p.name, r.get(k) or [], ("id", "agent")) for k in ("notable", "clean")}})
+    return out
+
+
+def _strip(v, pre: str):
+    if isinstance(v, str):
+        return v[len(pre):] if v.startswith(pre) else v
+    if isinstance(v, list):
+        return [_strip(x, pre) for x in v]
+    if isinstance(v, dict):
+        return {k: _strip(x, pre) for k, x in v.items()}
+    return v
+
+
+def route(parts: list[str], body: dict) -> tuple[Peer, list, dict] | None:
+    """The peer a board action belongs to, with the action's path and body as that Mac knows them."""
+    if parts[:1] != ["api"] or not ({tuple(parts[1:2]), tuple(parts[1:3])} & FORWARDED):
+        return None
+    with _lock:
+        peers = list(_peers.values())
+    for p in peers:
+        pre = prefix(p.name)
+        named = any(isinstance(x, str) and x.startswith(pre) for x in [*parts, *body.values()])
+        if named:
+            return p, [_strip(x, pre) for x in parts], _strip(body, pre)
+    return None
+
+
+def forward(peer: Peer, parts: list[str], body: dict, launcher: str = "Terminal") -> dict:
+    """Do the action on the other Mac; a session it opens there is attached to here, or opened by its link."""
+    try:
+        r = peer.request("POST", "/" + "/".join(parts), body)
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        return {"ok": False, "error": f"Couldn't reach {peer.name}: {e}"}
+    if isinstance(r.get("tmux"), str) and re.fullmatch(r"nizam-[0-9a-f-]{1,36}", r["tmux"]):
+        terminal.run_in_new_terminal(peer.attach_command(r["tmux"]), launcher=launcher)
+    elif r.get("url"):
+        subprocess.Popen(["open", r["url"]], env=terminal.clean_env(), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    if isinstance(r.get("session_id"), str):
+        r["session_id"] = _pre(peer.name, r["session_id"])
+    peer.poke.set()
+    return r

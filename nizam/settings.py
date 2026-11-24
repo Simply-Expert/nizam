@@ -7,7 +7,9 @@ read here but changed through the app.
 """
 from __future__ import annotations
 
-from . import __version__, reminders, telegram, terminal, update
+import re
+
+from . import __version__, peers, reminders, telegram, terminal, update
 from .followups import default_hour
 from .launch import app_running, login_enabled, set_login
 
@@ -29,6 +31,8 @@ def read(board) -> dict:
                 "triage": bool(prefs.get("triage")),
                 "current": info and info.get("current"), "latest": info and info.get("latest")},
         "followups": {"hour": f"{h:02d}:{m:02d}"},
+        "peers": {"list": [{"name": p["name"], "ssh": p["ssh"]} for p in prefs.get("peers") or []],
+                  "status": peers.merge({"agents": [], "sessions": []}).get("peers", [])},
         "telegram": {"bot": cfg.get("bot") if cfg.get("token") else None, "paired": len(cfg.get("users") or []),
                      "notify": cfg.get("notify", "off"),
                      "away_minutes": cfg.get("away_minutes", telegram.DEFAULT_AWAY_MINUTES),
@@ -46,6 +50,23 @@ def _number(v, lo: float, hi: float, what: str) -> float:
     if not lo <= n <= hi:
         raise ValueError(f"{what} must be between {lo:g} and {hi:g}")
     return int(n) if n == int(n) else n
+
+
+def _peers(v) -> list[dict]:
+    if not isinstance(v, list):
+        raise ValueError("Other Macs is a list")
+    out: list[dict] = []
+    for p in v:
+        name = str((p or {}).get("name") or "").strip().lower()
+        ssh = str((p or {}).get("ssh") or "").strip()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,19}", name):
+            raise ValueError("A Mac's short name is letters, digits and dashes, like mini")
+        if not re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9._-]*@)?[A-Za-z0-9][A-Za-z0-9._-]*", ssh):
+            raise ValueError("Reach it as user@host, like you would with ssh")
+        if any(x["name"] == name for x in out):
+            raise ValueError(f"Two Macs are called {name}")
+        out.append({"name": name, "ssh": ssh, **({"port": int(p["port"])} if p.get("port") else {})})
+    return out
 
 
 def apply(board, changes: dict) -> None:
@@ -78,6 +99,9 @@ def apply(board, changes: dict) -> None:
             except ValueError as e:
                 raise ValueError(str(e)[:1].upper() + str(e)[1:]) from None
             board.persist.set_pref("followup_hour", f"{h:02d}:{m:02d}")
+        elif k == "peers":
+            board.persist.set_pref("peers", _peers(v))
+            peers.configure(board.persist.data["prefs"])
         elif k == "login":
             set_login(bool(v))
         elif k == "notify":

@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import home, reminders, routines, settings, terminal, triage
+from . import home, peers, reminders, routines, settings, terminal, triage
 from .agents import display_path, load_agent
 from .paths import PORT_FILE, ensure_dirs
 from .state import LOOKBACK, Board
@@ -79,6 +79,27 @@ class Handler(BaseHTTPRequestHandler):
         # A JSON content type forces a CORS preflight, which is never answered.
         return self.headers.get("Content-Type", "").split(";")[0].strip().lower() == "application/json"
 
+    def _peer(self) -> bool:
+        """Asked by another Mac's Nizam through its SSH tunnel: sessions start in tmux for it to attach to."""
+        return self.headers.get("X-Nizam-Peer") == "1"
+
+    def _attach(self, s: dict | None, session_id: str, cwd: str, prefs: dict) -> dict:
+        """How the other Mac reaches a session here: a tmux session to attach to, or the Claude app's link."""
+        name = terminal.tmux_name(session_id)
+        live = bool(s and s["live"])
+        if terminal.tmux_has(name):
+            if live:
+                return {"ok": True, "tmux": name}
+            terminal.tmux_kill(name)
+        elif live:
+            if s and s.get("remote_url"):
+                return {"ok": True, "url": s["remote_url"]}
+            return {"ok": False, "error": "It is open in a window on that Mac"}
+        if terminal.resume(session_id, cwd, launcher=terminal.TMUX, provider=s and s["provider"],
+                           remote=terminal.remote_for(prefs, s["title"] if s else "")):
+            return {"ok": True, "tmux": name}
+        return {"ok": False, "error": "Couldn't start it in tmux on that Mac; is tmux installed there?"}
+
     def _session(self, sid: str) -> dict | None:
         return next((s for s in self.board.snapshot()["sessions"] if s["id"] == sid), None)
 
@@ -89,12 +110,13 @@ class Handler(BaseHTTPRequestHandler):
         if u.path in ("/", "/index.html"):
             return self._file(UI_DIR / "index.html")
         if u.path == "/api/board":
-            snap = self.board.snapshot()
+            snap = self.board.snapshot() if self._peer() else peers.merge(self.board.snapshot())
             t = triage.get()
             view = t.view(snap) if t else {"enabled": False}
             now = snap["generated_at"]
             return self._json({**snap, "triage": view,
-                               "home": home.build(snap, view, routines.runs_since(now - home.RECENT_SECS), now)})
+                               "home": home.build(snap, view, routines.runs_since(now - home.RECENT_SECS), now,
+                                                  [] if self._peer() else peers.recents(now))})
         if u.path == "/api/settings":
             return self._json(settings.read(self.board))
         if u.path.startswith("/api/agents/areas"):
@@ -121,6 +143,11 @@ class Handler(BaseHTTPRequestHandler):
         prefs = b.persist.data["prefs"]
         launcher = prefs.get("launcher", "Terminal")
         term = terminal.terminal_for(prefs)
+        peer = self._peer()
+        if peer:
+            launcher = term = terminal.TMUX
+        elif fwd := peers.route(parts, body):
+            return self._json(peers.forward(*fwd, launcher=term))
 
         if parts[:2] == ["api", "sessions"] and len(parts) == 4:
             sid, action = parts[2], parts[3]
@@ -155,6 +182,12 @@ class Handler(BaseHTTPRequestHandler):
                 b.invalidate()
                 return self._json({"ok": True, "at": at, "label": at and reminders.label(at, now),
                                    "spoken": at and reminders.spoken(at, now), "closing": closing})
+            elif action == "open" and peer:
+                r = self._attach(s, sid, s["cwd"], prefs)
+                if r["ok"] and s["remind_due"]:
+                    b.persist.remind(sid, None)
+                b.invalidate()
+                return self._json(r)
             elif action == "open":
                 ok = terminal.open_session(s, term, bool(body.get("paste")), terminal.remote_for(prefs))
                 if ok and s["remind_due"]:
@@ -191,6 +224,9 @@ class Handler(BaseHTTPRequestHandler):
             if sid and fu:
                 b.persist.link_followup(fu["id"], fu["agent"], sid)
                 b.invalidate()
+            if peer:
+                return self._json({"ok": bool(sid), "session_id": sid, "tmux": sid and terminal.tmux_name(sid),
+                                   **({} if sid else {"error": "Couldn't start it in tmux on that Mac"})})
             return self._json({"ok": True, "session_id": sid})
 
         if parts == ["api", "sessions", "done-all"]:
@@ -218,6 +254,8 @@ class Handler(BaseHTTPRequestHandler):
                 fields["name"] = str(body["name"]).strip()[:60]
             if "pinned" in body:
                 fields["pinned"] = bool(body["pinned"])
+            if "hidden" in body:
+                fields["hidden"] = bool(body["hidden"]) or None
             b.persist.set_agent(root, **fields)
             b.invalidate()
             return self._json({"ok": True})
@@ -266,7 +304,11 @@ class Handler(BaseHTTPRequestHandler):
             elif parts[2] == "open" and (run := r["attention"] if body.get("run") == "attention" else r["last"]) \
                     and run["session_id"]:
                 s = self._session(run["session_id"])
-                if s and s["live"]:
+                res: dict = {}
+                if peer:
+                    res = self._attach(s, run["session_id"], r["cwd"], prefs)
+                    ok = res["ok"]
+                elif s and s["live"]:
                     ok = terminal.open_session(s, term, bool(body.get("paste")), terminal.remote_for(prefs))
                 else:
                     ok = terminal.resume(run["session_id"], r["cwd"], bool(body.get("paste")), term)
@@ -275,7 +317,7 @@ class Handler(BaseHTTPRequestHandler):
                                             r["failing"] and r["last"]["run_id"]}:
                     b.persist.ack_routine(r["id"][2:], run["run_id"])
                     b.invalidate()
-                return self._json({"ok": ok})
+                return self._json(res if peer else {"ok": ok})
             else:
                 return self._json({"error": "unknown action"}, 400)
             b.invalidate()
@@ -300,7 +342,7 @@ class Handler(BaseHTTPRequestHandler):
                 if sid:
                     b.persist.rename(sid, f"Reply from {r['to']}: {q['title']}"[:90])
                 b.invalidate()
-                return self._json({"ok": True, "session_id": sid})
+                return self._json({"ok": True, "session_id": sid, **({"tmux": sid and terminal.tmux_name(sid)} if peer else {})})
             if q["kind"] == "reply" and parts[2] == "dismiss":
                 requests.set_reply(r["id"], "dismissed")
                 b.invalidate()
@@ -320,7 +362,7 @@ class Handler(BaseHTTPRequestHandler):
                 if sid:
                     b.persist.rename(sid, f"From {r['from']}: {q['title']}"[:90])
                 b.invalidate()
-                return self._json({"ok": True, "session_id": sid})
+                return self._json({"ok": True, "session_id": sid, **({"tmux": sid and terminal.tmux_name(sid)} if peer else {})})
             if parts[2] == "dismiss":
                 requests.set_status(r["id"], "dismissed", by="user")
                 b.invalidate()
@@ -375,6 +417,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def make_server(board: Board, port: int) -> ThreadingHTTPServer:
     Handler.board = board
+    peers.configure(board.persist.data["prefs"])
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     PORT_FILE.write_text(str(port))
     return httpd

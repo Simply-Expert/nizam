@@ -520,6 +520,11 @@ class Board:
         for q in requests:
             if q["agent"] not in agents and Path(q["agent"]).is_dir():
                 agents[q["agent"]] = agents_mod.load_agent(Path(q["agent"])).to_dict()
+        # A folder that now lives on another Mac can stay here as a copy without showing twice.
+        for root, o in overrides.items():
+            if o.get("hidden"):
+                agents.pop(root, None)
+        sessions = [s for s in sessions if s["agent"] in agents]
         requests = [q for q in requests if q["agent"] in agents]
         followups: list[dict] = []
         routines: list[dict] = []

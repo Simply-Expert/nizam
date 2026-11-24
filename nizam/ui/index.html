@@ -513,7 +513,7 @@ function wireAgentRows(side, agents) {
 }
 async function renameAgent(root) {
   const a = agentOf(root); if (!a) return;
-  const name = await ask(`Display name for ${a.display}`, a.display_name, 'Empty restores the folder name');
+  const name = await ask(`Display name for ${a.display}`, a.base_name || a.display_name, 'Empty restores the folder name');
   if (name === null) return;
   await api('/api/agents/set', {root, name});
   refresh(true);
@@ -692,7 +692,7 @@ function homeStrips() {
 }
 function openItem(id) {
   if (!id) return;
-  if (!/^[frq]:/.test(id)) return openSession(id);
+  if (!/^(@[a-z0-9-]+:)?[frq]:/.test(id)) return openSession(id);
   if (SEL.home) { CUR = id; detailOpen = true; render(); }
 }
 function renderHome() {
@@ -826,7 +826,7 @@ function renderList() {
   if ((!CUR || !NAV.includes(CUR)) && NAV.length && window.innerWidth > 760) { CUR = NAV[0]; renderListSelection(); }
 }
 async function openSession(id) {
-  if (!id || /^[frq]:/.test(id)) return;
+  if (!id || /^(@[a-z0-9-]+:)?[frq]:/.test(id)) return;
   const r = await api(`/api/sessions/${id}/open`, {});
   if (r && r.ok === false) toast("Couldn't find this session's window, and it is still running, so it wasn't opened again");
 }
@@ -1060,6 +1060,18 @@ function renderSettings() {
              `<select data-set="idle_hours">${opts([...new Set([...IDLE_HOURS, T.idle_hours])].map(n => [n, n ? `${n} hour${n > 1 ? 's' : ''}` : 'Never']), T.idle_hours)}</select>`)
     + `</div>`;
 
+  const P = SET.peers || {list: [], status: []};
+  h += `<div class="set"><h2>Other Macs</h2>`
+    + P.list.map(p => {
+        const st = P.status.find(x => x.name === p.name) || {};
+        const state = st.ok ? 'connected' : st.error ? `<b class="warn">not reachable</b>: ${esc(st.error)}` : 'connecting…';
+        return setRow(esc(p.name), `<code>${esc(p.ssh)}</code> · ${state}. Its agents show here marked “${esc(p.name)}”; sessions you start or open on them run there in tmux and open here over SSH.`,
+                      `<button data-act="peer-remove" data-peer="${esc(p.name)}">Remove</button>`);
+      }).join('')
+    + setRow('Show another Mac', 'A Mac running Nizam that this Mac can reach with <code>ssh</code> and your key, no password. Its board joins this one. It needs <code>brew install tmux</code>.',
+             `<input type="text" id="peerName" placeholder="mini" spellcheck="false" autocomplete="off" style="width:70px"><input type="text" class="wide" id="peerSsh" placeholder="you@your-mac.local" spellcheck="false" autocomplete="off"><button class="primary" data-act="peer-add">Add</button>`)
+    + `</div>`;
+
   h += `<div class="set"><h2>Sessions and follow-ups</h2>`
     + setRow('New sessions open in', A.launcher === 'Claude'
                ? 'Where ＋ New, Start session and follow-ups open. The Claude app opens on the folder with the task typed in; pick the permission mode there and send it.'
@@ -1085,7 +1097,7 @@ function renderSettings() {
   }));
   d.querySelectorAll('[data-act]').forEach(el => el.addEventListener('click', () => settingsAction(el)));
   const enter = (sel, act) => { const i = $(sel, d); if (i) i.addEventListener('keydown', e => { if (e.key === 'Enter') settingsAction($(`[data-act="${act}"]`, d)); }); };
-  enter('#tgToken', 'connect'); enter('#tgCode', 'pair');
+  enter('#tgToken', 'connect'); enter('#tgCode', 'pair'); enter('#peerSsh', 'peer-add');
 }
 async function saveSetting(key, value) {
   const r = await api('/api/settings', {[key]: value});
@@ -1113,6 +1125,10 @@ async function settingsAction(el) {
     el.disabled = true; el.textContent = 'Checking…';
     r = await post('check-update');
     if (!r.error) toast(r.settings.app.latest ? `${r.settings.app.latest} is available` : 'Nizam is up to date', true);
+  } else if (act === 'peer-add' || act === 'peer-remove') {
+    const list = (SET.peers || {list: []}).list.filter(p => p.name !== el.dataset.peer);
+    if (act === 'peer-add') list.push({name: $('#peerName').value.trim(), ssh: $('#peerSsh').value.trim()});
+    r = await api('/api/settings', {peers: list});
   } else if (act === 'update') {
     NATIVE.postMessage({update: true}); toast('Updating… Nizam restarts when it is done.', true); return;
   }
