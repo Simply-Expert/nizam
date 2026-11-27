@@ -2,6 +2,21 @@
 
 The newest release is at the top.
 
+## 0.6.1 · 27 Nov 2026
+
+- **Other Macs: see and drive another Mac's Nizam from this one.** Add a Mac in *Settings > Other
+  Macs* by name and SSH address. Its agents, sessions, routines and follow-ups join this board,
+  the badge and the team chip, marked with its name, and opening, starting or starring one of
+  them acts on that Mac. Sessions started there run in tmux and open here over SSH. Hide an agent
+  that moved to another Mac but still has a copy here.
+- **A dropped connection to another Mac no longer piles up.** Each reconnect after a network blip
+  left the old SSH connection open, and after a few days the other Mac refused new SSH logins.
+  The old connection is now always closed.
+- **Windows that fill the screen stop at the team chip.** Turn it on from the menu (*Windows stop
+  at the chip*, under *Team chip*); it asks for the Accessibility permission.
+- **Team chip: names when there is room.** Quiet agents keep their name beside the avatar until
+  busy ones need the space, and *New session* sits on the side of the list nearest the chip.
+
 ## 0.6.0 · 20 Nov 2026
 
 - **Team chip: your agents in one strip across a screen.** A second floating window, made for a
