@@ -26,6 +26,7 @@ PEERS_DIR = NIZAM_DIR / "peers"
 POLL_SECS = 5
 STALE_SECS = 300           # past this the other Mac's cards leave the board
 TIMEOUT = 15
+KILL_GRACE = 2.0
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10",
             "-o", "ServerAliveCountMax=3"]
 FORWARDED = {("sessions",), ("start",), ("agents", "set"), ("agents", "wake"), ("agents", "sleep"),
@@ -36,6 +37,30 @@ _lock = threading.Lock()
 
 def prefix(name: str) -> str:
     return f"@{name}:"
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _kill(pid: int, proc: subprocess.Popen | None = None) -> None:
+    """SIGTERM, then SIGKILL if it is still there: ssh keeps SIGTERM ignored when its parent ignored it."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.kill(pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        deadline = time.monotonic() + KILL_GRACE
+        while time.monotonic() < deadline:
+            if (proc.poll() is not None) if proc else not _alive(pid):
+                return
+            time.sleep(0.1)
 
 
 class _UnixConnection(http.client.HTTPConnection):
@@ -69,13 +94,13 @@ class Peer:
 
     def _end_tunnel(self) -> None:
         if self.tunnel and self.tunnel.poll() is None:
-            self.tunnel.terminate()
+            _kill(self.tunnel.pid, self.tunnel)
         # An ssh left behind by a Nizam that quit still holds the old socket.
         pidfile = self.sock.with_suffix(".pid")
         try:
             pid = int(pidfile.read_text())
             if "ssh" in subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True).stdout:
-                os.kill(pid, signal.SIGTERM)
+                _kill(pid)
         except (OSError, ValueError):
             pass
         pidfile.unlink(missing_ok=True)

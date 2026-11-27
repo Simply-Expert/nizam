@@ -1,5 +1,8 @@
 import json
 import shlex
+import signal
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -111,6 +114,16 @@ class Merge(unittest.TestCase):
             self.peer._loop()
         self.assertEqual(end.call_count, 2)
         self.assertEqual(self.peer.error, "timed out")
+
+    def test_a_tunnel_that_ignores_sigterm_is_still_ended(self):
+        self.peer.sock = Path(tempfile.mkdtemp()) / "mini.sock"
+        ssh = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                               preexec_fn=lambda: signal.signal(signal.SIGTERM, signal.SIG_IGN))
+        self.addCleanup(lambda: ssh.poll() is None and ssh.kill())
+        self.peer.tunnel = ssh
+        with mock.patch.object(peers, "KILL_GRACE", 0.3):
+            self.peer._end_tunnel()
+        self.assertIsNotNone(ssh.poll())
 
     def test_an_unreachable_mac_says_so(self):
         with mock.patch.object(self.peer, "request", side_effect=OSError("timed out")):
