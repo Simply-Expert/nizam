@@ -50,7 +50,8 @@ def agents(snap: dict) -> list[dict]:
         elif first["working"]:
             state, status = "working", first["working"]["label"]
         elif first["inbox"]:
-            state, status = "inbox", f"Your turn · {first['inbox']['ago']}"
+            n = sum(s["bucket"] == "inbox" for s in live)
+            state, status = "inbox", f"Your turn{f' ({n})' if n > 1 else ''} · {first['inbox']['ago']}"
         else:
             state, status = "quiet", f"{due} follow-up{'s' * (due != 1)} due" if due else ""
         if state == "quiet" and not due and not a.get("pinned"):

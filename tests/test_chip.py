@@ -37,6 +37,13 @@ class Agents(unittest.TestCase):
         a = chip.agents(s)[0]
         self.assertEqual((a["state"], a["status"]), ("needs", "Permission · 4m"))
 
+    def test_your_turn_counts_the_sessions_waiting_only_when_more_than_one(self):
+        one = snap([agent("/a")], [session("1", "/a", "inbox", ago="14m")])
+        three = snap([agent("/a")], [session(str(i), "/a", "inbox", ago=f"{14 + i}m") for i in range(3)]
+                     + [session("x", "/a", "closed")])
+        self.assertEqual(chip.agents(one)[0]["status"], "Your turn · 14m")
+        self.assertEqual(chip.agents(three)[0]["status"], "Your turn (3) · 14m")
+
     def test_a_broken_routine_counts_as_needing_you(self):
         s = snap([agent("/a")], [session("1", "/a", "working")], routines=[routine("x", "/a", failing=True, status="timed_out")])
         self.assertEqual((chip.agents(s)[0]["state"], chip.agents(s)[0]["status"]), ("needs", "Routine timed out"))
