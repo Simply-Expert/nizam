@@ -391,7 +391,11 @@ async function api(path, body) {
   return r.json();
 }
 function busyEditing() { return DRAG !== null || $('#ask').classList.contains('open') || $('#confirm').classList.contains('open') || $('#remind').classList.contains('open') || $('#ctx').classList.contains('open') || $('#modal').classList.contains('open'); }
+// One board fetch at a time: during a slow build, stacked polls fill the page's connections and clicks wait behind them.
+let _refreshing = false, _refreshAgain = false;
 async function refresh(force) {
+  if (_refreshing) { _refreshAgain = _refreshAgain || force === true; return; }
+  _refreshing = true;
   try {
     const d = await api('/api/board');
     if (SETTINGS) loadSettings(force);
@@ -402,6 +406,10 @@ async function refresh(force) {
     if (busyEditing() && !force) return;
     _lastKey = key; render();
   } catch (e) { console.error(e); }
+  finally {
+    _refreshing = false;
+    if (_refreshAgain) { _refreshAgain = false; refresh(true); }
+  }
 }
 function touchAgos() {
   for (const s of DATA.sessions) { const el = document.querySelector(`.item[data-id="${s.id}"] .agotxt`); if (el && el.textContent !== s.ago) el.textContent = s.ago; }
@@ -833,10 +841,22 @@ async function openSession(id) {
 function renderListSelection() { document.querySelectorAll('.item').forEach(i => i.classList.toggle('on', i.dataset.id === CUR)); }
 
 /* ---------- detail ---------- */
-async function startFollowup(f) {
+let _startingFollowup = null;
+async function startFollowup(f, btn) {
+  if (_startingFollowup === f.id) return;
+  _startingFollowup = f.id;
+  if (btn) { btn.disabled = true; btn.textContent = 'Starting…'; }
   const last = DATA.prefs.last_start || {};
   const prompt = `Follow-up due ${f.date}${f.time ? ' ' + f.time : ''}: ${f.title}\n\n${(f.body || '').slice(0, 1500)}\n\nThis comes from FOLLOWUPS.md. When it is handled, record the outcome where it belongs and delete the item from that file.`;
-  const r = await api('/api/start', {cwd: f.cwd, prompt, permission_mode: last.permission_mode || 'acceptEdits', title: f.title.slice(0, 90), followup: f.id});
+  let r;
+  try {
+    r = await api('/api/start', {cwd: f.cwd, prompt, permission_mode: last.permission_mode || 'acceptEdits', title: f.title.slice(0, 90), followup: f.id});
+  } catch (e) {
+    r = {error: "Couldn't start it: " + e.message};
+  } finally {
+    _startingFollowup = null;
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = f.in_session ? 'Start another session' : 'Start session'; }
+  }
   if (r.error) { toast(r.error); return; }
   toast('Session started for this follow-up', true); setTimeout(() => refresh(true), 1500);
 }
@@ -848,11 +868,11 @@ function renderFollowup(d, f) {
     <div class="meta"><b>${esc(a ? a.display_name : '')}</b>${f.area?` › ${esc(f.area)}`:''} · follow-up · due ${esc(f.date)}${f.time?' '+esc(f.time):''} <span class="tag due ${f.due}">${esc(f.when)}</span>${f.in_session ? ' · in session' : ''}</div>
     <div class="actions">
       ${f.session_id ? `<button class="primary" id="fuOpen">Open its session</button>` : ''}
-      <button ${f.session_id ? '' : 'class="primary"'} id="fuStart" title="Open a session here with this follow-up as the first prompt">${f.in_session ? 'Start another session' : 'Start session'}</button>
+      <button ${f.session_id ? '' : 'class="primary"'} id="fuStart" title="Open a session here with this follow-up as the first prompt"${_startingFollowup === f.id ? ' disabled>Starting…' : `>${f.in_session ? 'Start another session' : 'Start session'}`}</button>
     </div>
     <div class="msg">${esc(f.body || '(no details)')}</div>
     <div class="path">${esc(f.file)} · read-only; the agent edits this file</div>`;
-  $('#fuStart').addEventListener('click', () => startFollowup(f));
+  $('#fuStart').addEventListener('click', e => startFollowup(f, e.currentTarget));
   if (f.session_id) $('#fuOpen').addEventListener('click', () => openSession(f.session_id));
   $('#back').addEventListener('click', () => { detailOpen = false; render(); });
 }
