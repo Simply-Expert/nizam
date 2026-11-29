@@ -382,7 +382,7 @@ def request_cmd(action: str, args: list[str]) -> int:
     return 0
 
 
-def _api(path: str, body: dict | None = None) -> dict:
+def _api(path: str, body: dict | None = None, timeout: float = 10) -> dict:
     import json
     import urllib.error
     import urllib.request
@@ -391,7 +391,7 @@ def _api(path: str, body: dict | None = None) -> dict:
                                  data=json.dumps(body).encode() if body is not None else None,
                                  headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read())
     except urllib.error.HTTPError as e:
         return json.loads(e.read() or b"{}")
@@ -430,6 +430,26 @@ def star_cmd(action: str | None, session: str | None) -> int:
     print(f"starred '{s['title']}': it comes first on the board, the badge shows a ★ while it waits on the user, "
           f"and each turn it finishes notifies them. Marking it done clears the star."
           if on else f"unstarred '{s['title']}'")
+    return 0
+
+
+def sweep_cmd(dry: bool) -> int:
+    import urllib.error
+    try:
+        r = _api("/api/sweep/run", {"dry": dry}, timeout=900)
+    except (OSError, urllib.error.URLError):
+        print("Nizam is not running; start it with: nizam app --detach", file=sys.stderr)
+        return 1
+    if r.get("error"):
+        print(r["error"], file=sys.stderr)
+        return 1
+    print(("Would do: " if dry else "") + r["line"])
+    t = r.get("titles", {})
+    for k in r["kept"]:
+        print(f"  keep   {k['reason']}")
+    for word, ids in (("park", r["parked"]), ("close", r["closed"]), ("leave", r.get("skipped", []))):
+        for sid in ids:
+            print(f"  {word:<6} {t.get(sid, sid)}")
     return 0
 
 
@@ -507,6 +527,9 @@ def main(argv: list[str] | None = None) -> int:
     rm.add_argument("--session", help="a session id or its first characters (default: the session this runs in)")
     rm.add_argument("--close", action="store_true",
                     help="also end the session and close its terminal window until then")
+    sw = sub.add_parser("sweep", help="run the morning sweep now: close finished sessions, keep what is needed "
+                                      "today, park the rest until the return time")
+    sw.add_argument("--dry-run", action="store_true", help="only say what it would do")
     st = sub.add_parser("star", help="star this session so it comes first and notifies each turn: on | off | show")
     st.add_argument("action", nargs="?", choices=("on", "off", "show"), default="on")
     st.add_argument("--session", help="a session id or its first characters (default: the session this runs in)")
@@ -543,6 +566,8 @@ def main(argv: list[str] | None = None) -> int:
         return request_cmd(a.action, a.args)
     if a.cmd == "remind":
         return remind_cmd(a.when, a.session, a.close)
+    if a.cmd == "sweep":
+        return sweep_cmd(a.dry_run)
     if a.cmd == "star":
         return star_cmd(a.action, a.session)
     if a.cmd == "followups":

@@ -176,6 +176,19 @@ last message was wrong too often; you are the only one who knows a task is over.
   Tick **Close its window until then** (or say "remind me at 3 and close this") to also end the
   session and close its terminal tab, once its turn is over. It stays under *Later* and resumes in a
   new window when you open it. Sessions in the Claude app keep their window.
+- **Morning sweep** (off until you turn it on in Settings) tidies what was left open overnight, at
+  06:45 Saturday to Thursday by default, or when the Mac wakes if it was asleep then. It leaves
+  alone anything running or blocked mid-turn, anything you were in during the last 30 minutes, and
+  reminders you set yourself. Starred sessions stay where they are, and sessions whose window
+  already exited are left to auto-done. For the rest, Claude reads how each conversation ended, without
+  resuming it. Finished sessions are marked done and their windows closed. Up to three that break
+  something today if you don't see them before 11:00 (someone blocked, a deadline, a meeting) stay in
+  *Needs you* with the reason. Everything else is parked with its window closed, and all of them
+  come back together at 11:00 with one notification. Home shows one line, e.g. *Kept 2 (Sara
+  blocked on the API key; deck due 13:00) · parked 7 until 11:00 · closed 4*. Click *closed 4* to
+  reopen any of them. A session that changes while Claude reads it, or that Claude couldn't read,
+  is left as it was. `nizam sweep --dry-run` says what it would do now; `nizam sweep` does it.
+  It uses your Claude plan: one Sonnet call for every six sessions.
 - Keys: `j`/`k` move, `Enter` jumps, `d` marks done, `s` stars, `z` sets a reminder, `n` starts a session, `Esc` closes.
 - Notifications are off until you turn them on in Settings (or right-click the badge and choose
   *Notifications*), then allow Nizam when macOS asks. They fire when a session newly needs you, and when a follow-up

@@ -6,6 +6,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from .routines import FAILED
+from .sweep import line as sweep_line
 from .triage import waiting
 
 RECENT_SECS = 86400
@@ -17,6 +18,20 @@ BLOCKED, ROUTINE, YOUR_TURN = range(3)
 
 def _first_line(text: str) -> str:
     return next((l.strip() for l in (text or "").splitlines() if l.strip()), "")
+
+
+def _sweep(snap: dict, now: float) -> dict | None:
+    """Today's morning sweep, with the reasons for what it kept while those sessions have not moved on."""
+    rec = snap.get("sweep")
+    if not rec or rec.get("running") or rec.get("day") != datetime.fromtimestamp(now).date().isoformat():
+        return None
+    by_id = {s["id"]: s for s in snap["sessions"]}
+    kept = {k["id"]: k["reason"] for k in rec["kept"]
+            if k["id"] in by_id and by_id[k["id"]]["bucket"] != "done" and by_id[k["id"]]["last_activity"] <= rec["at"]}
+    back = datetime.fromtimestamp(rec["back_at"]).strftime("%H:%M")
+    return {"at": rec["at"], "back_at": rec["back_at"], "line": sweep_line(rec, back), "kept": kept,
+            "closed": [{"id": sid, "title": by_id[sid]["title"], "done": by_id[sid]["bucket"] == "done"}
+                       for sid in rec["closed"] if sid in by_id]}
 
 
 def _queue(snap: dict, tri: dict) -> list[dict]:
@@ -95,8 +110,10 @@ def _upcoming(snap: dict, now: float) -> tuple[list[dict], int]:
 def build(snap: dict, tri: dict, runs: list[dict], now: float, others: list[dict] = ()) -> dict:
     """others: Recent as other Macs built it from their own runs."""
     upcoming, more = _upcoming(snap, now)
-    return {"queue": _queue(snap, tri), "recent": _merge_recent(_recent(snap, runs, now), others),
-            "upcoming": upcoming, "upcoming_more": more}
+    sweep = _sweep(snap, now)
+    return {"queue": _queue(snap, tri),
+            "recent": _merge_recent(_recent(snap, runs, now), others),
+            "upcoming": upcoming, "upcoming_more": more, "sweep": sweep}
 
 
 def _merge_recent(recent: dict, others: list[dict]) -> dict:

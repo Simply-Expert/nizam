@@ -49,6 +49,20 @@ class Settings(Case):
         self.assertEqual((s["telegram"]["bot"], s["telegram"]["notify"], s["telegram"]["away_minutes"]),
                          (None, "off", 5))
 
+    def test_the_morning_sweep_is_off_until_turned_on_and_checks_its_times(self):
+        self.assertEqual({k: v for k, v in S.read(self.board)["sweep"].items() if k != "day_names"},
+                         {"on": False, "sweep_at": "06:45", "sweep_back": "11:00", "sweep_days": [5, 6, 0, 1, 2, 3],
+                          "sweep_keep": 3})
+        S.apply(self.board, {"sweep": True, "sweep_at": "7am", "sweep_back": "10:30", "sweep_days": [6, 0, 0],
+                             "sweep_keep": "2"})
+        p = self.board.persist.data["prefs"]
+        self.assertEqual((p["sweep"], p["sweep_at"], p["sweep_back"], p["sweep_days"], p["sweep_keep"]),
+                         (True, "07:00", "10:30", [0, 6], 2))
+        with self.assertRaisesRegex(ValueError, "before parked sessions come back"):
+            S.apply(self.board, {"sweep_back": "06:00"})
+        with self.assertRaisesRegex(ValueError, "weekdays"):
+            S.apply(self.board, {"sweep_days": [7]})
+
     def test_changes_land_where_their_owners_keep_them(self):
         T.save_config({"token": "TOKEN", "bot": "nizam_bot", "users": [1]})
         S.apply(self.board, {"launcher": "Ghostty", "followup_hour": "8pm", "login": True,

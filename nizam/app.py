@@ -35,7 +35,7 @@ from UserNotifications import (
 from WebKit import WKWebView, WKWebViewConfiguration, WKUserContentController
 import objc
 
-from . import chip, peers, providers, telegram, terminal, triage, update
+from . import chip, peers, providers, sweep, telegram, terminal, triage, update
 from .paths import NIZAM_DIR, ensure_dirs
 from .cli import start_update
 from .launch import BUNDLE_ID, NOTIFICATION_SOUND, PID_FILE, QUIT_FLAG, app_running, login_enabled, set_login
@@ -1050,6 +1050,8 @@ class AppDelegate(NSObject):
             if len(new_ids) == 1:
                 s = needs_now[next(iter(new_ids))]
                 _notify(f"{s['agent_name']} needs you", f"{s['label']} · {s['title']}", s["target"])
+            elif all(needs_now[k]["label"] == "Back from sweep" for k in new_ids):
+                _notify("Nizam", f"{len(new_ids)} parked sessions are back")
             else:
                 _notify("Nizam", f"{len(new_ids)} need you")
         self.seen_needs = set(needs_now)
@@ -1678,6 +1680,7 @@ def run(port: int) -> int:
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     telegram.start(board)
     triage.start(board)
+    sweep.start(board)
     app = NSApplication.sharedApplication()
     app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
     delegate = AppDelegate.alloc().initWithBoard_port_(board, port)

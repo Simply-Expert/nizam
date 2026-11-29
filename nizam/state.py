@@ -218,13 +218,19 @@ class Persisted:
                 stars.pop(sid, None)
             self.save()
 
-    def remind(self, sid: str, at: float | None, close: bool = False) -> None:
+    def remind(self, sid: str, at: float | None, close: bool = False, by: str = "user") -> None:
         with self.lock:
             reminders = self.data.setdefault("reminders", {})
             if at is None:
                 reminders.pop(sid, None)
             else:
-                reminders[sid] = {"at": at, "set": time.time(), **({"close": True} if close else {})}
+                reminders[sid] = {"at": at, "set": time.time(), **({"close": True} if close else {}),
+                                  **({"by": by} if by != "user" else {})}
+            self.save()
+
+    def set_sweep(self, rec: dict) -> None:
+        with self.lock:
+            self.data["sweep"] = rec
             self.save()
 
     def close_settled(self, sid: str) -> None:
@@ -451,7 +457,10 @@ class Board:
                     self.persist.close_settled(sid)
                     threading.Thread(target=self._close, args=(rt.pid,), daemon=True).start()
             if remind and now >= remind["at"]:
-                if bucket != "needs":
+                if bucket != "needs" and remind.get("by") == "sweep":
+                    bucket, label = "needs", "Back from sweep"
+                    detail = f"The morning sweep parked this until {reminders_mod.label(remind['at'], now)}"
+                elif bucket != "needs":
                     bucket, label = "needs", "Reminder"
                     detail = f"You asked to come back to this {reminders_mod.spoken(remind['at'], now)}"
             elif remind and bucket in ("inbox", "closed"):
@@ -494,6 +503,7 @@ class Board:
                 "remind_label": remind_label,
                 "remind_due": bool(remind and now >= remind["at"]),
                 "remind_close": bool(remind and remind.get("close")),
+                "remind_sweep": bool(remind and remind.get("by") == "sweep"),
                 "hooked": h is not None,
             })
         order = {"needs": 0, "working": 1, "inbox": 2, "later": 3, "closed": 4, "done": 5}
@@ -545,7 +555,7 @@ class Board:
         limits = [{"provider": p.name, **asdict(l)} for p in providers.active() for l in p.limits(now)]
         return {"generated_at": now, "agents": sorted(agents.values(), key=lambda a: a["display_name"].lower()),
                 "sessions": sessions, "limits": limits, "followups": followups, "routines": routines, "requests": requests, "prefs": self.persist.data["prefs"],
-                "agent_order": self.persist.data.get("agent_order", [])}
+                "sweep": self.persist.data.get("sweep"), "agent_order": self.persist.data.get("agent_order", [])}
 
     def _close(self, pid: int) -> None:
         terminal_mod.close_session(pid)

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from . import __version__, peers, reminders, telegram, terminal, update
+from . import __version__, peers, reminders, sweep, telegram, terminal, update
 from .followups import default_hour
 from .launch import app_running, login_enabled, set_login
 
@@ -31,6 +31,7 @@ def read(board) -> dict:
                 "triage": bool(prefs.get("triage")),
                 "current": info and info.get("current"), "latest": info and info.get("latest")},
         "followups": {"hour": f"{h:02d}:{m:02d}"},
+        "sweep": {**sweep.prefs_of(prefs), "day_names": list(sweep.DAY_NAMES)},
         "peers": {"list": [{"name": p["name"], "ssh": p["ssh"]} for p in prefs.get("peers") or []],
                   "status": peers.merge({"agents": [], "sessions": []}).get("peers", [])},
         "telegram": {"bot": cfg.get("bot") if cfg.get("token") else None, "paired": len(cfg.get("users") or []),
@@ -50,6 +51,14 @@ def _number(v, lo: float, hi: float, what: str) -> float:
     if not lo <= n <= hi:
         raise ValueError(f"{what} must be between {lo:g} and {hi:g}")
     return int(n) if n == int(n) else n
+
+
+def _clock(v) -> str:
+    try:
+        h, m = reminders.clock(" ".join(str(v).lower().split()).removeprefix("at "))
+    except ValueError as e:
+        raise ValueError(str(e)[:1].upper() + str(e)[1:]) from None
+    return f"{h:02d}:{m:02d}"
 
 
 def _peers(v) -> list[dict]:
@@ -93,12 +102,25 @@ def apply(board, changes: dict) -> None:
             if not isinstance(v, bool):
                 raise ValueError("Check first is on or off")
             board.persist.set_pref("triage", v)
+        elif k == "sweep":
+            if not isinstance(v, bool):
+                raise ValueError("The morning sweep is on or off")
+            board.persist.set_pref("sweep", v)
+        elif k in ("sweep_at", "sweep_back"):
+            hh = _clock(v)
+            ok = "sweep_back" if k == "sweep_at" else "sweep_at"
+            other = _clock(changes[ok]) if ok in changes else board.persist.data["prefs"].get(ok, sweep.DEFAULTS[ok])
+            if (hh >= other) if k == "sweep_at" else (hh <= other):
+                raise ValueError("The sweep runs before parked sessions come back")
+            board.persist.set_pref(k, hh)
+        elif k == "sweep_days":
+            if not isinstance(v, list) or not all(type(d) is int and 0 <= d <= 6 for d in v):
+                raise ValueError("Sweep days are weekdays")
+            board.persist.set_pref(k, sorted(set(v)))
+        elif k == "sweep_keep":
+            board.persist.set_pref(k, int(_number(v, 0, 9, "Sessions to keep")))
         elif k == "followup_hour":
-            try:
-                h, m = reminders.clock(" ".join(str(v).lower().split()).removeprefix("at "))
-            except ValueError as e:
-                raise ValueError(str(e)[:1].upper() + str(e)[1:]) from None
-            board.persist.set_pref("followup_hour", f"{h:02d}:{m:02d}")
+            board.persist.set_pref("followup_hour", _clock(v))
         elif k == "peers":
             board.persist.set_pref("peers", _peers(v))
             peers.configure(board.persist.data["prefs"])

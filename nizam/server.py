@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import home, peers, reminders, routines, settings, terminal, triage
+from . import home, peers, reminders, routines, settings, sweep, terminal, triage
 from .agents import display_path, load_agent
 from .paths import PORT_FILE, ensure_dirs
 from .state import LOOKBACK, Board
@@ -198,6 +198,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "unknown action"}, 400)
             b.invalidate()
             return self._json({"ok": True})
+
+        if parts == ["api", "sweep", "run"]:
+            sw = sweep.get()
+            if not sw:
+                return self._json({"error": "The sweep is not running in this Nizam"}, 503)
+            r = sw.run(dry=bool(body.get("dry")))
+            return self._json(r, 409 if r.get("error") else 200)
 
         if parts == ["api", "triage", "apply"]:
             t = triage.get()
@@ -428,6 +435,7 @@ def serve(port: int = DEFAULT_PORT, open_browser: bool = False) -> None:
     board = Board()
     httpd = make_server(board, port)
     triage.start(board)
+    sweep.start(board)
     if open_browser:
         threading.Timer(0.5, lambda: subprocess.Popen(["open", f"http://127.0.0.1:{port}/"])).start()
     print(f"nizam: http://127.0.0.1:{port}/", flush=True)

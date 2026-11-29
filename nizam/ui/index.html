@@ -185,6 +185,13 @@ button.opt:hover { border-color: var(--accent); color: var(--accent); }
 .tview .wline { margin-top: 14px; font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 0; }
 .tview .wline b { font-weight: 600; margin-right: 10px; }
 .tview .wline a.bad { color: var(--needs); }
+.tview .sweepline { margin: -4px 0 12px; font-size: 12px; color: var(--muted); }
+.tview .sweepline a { cursor: pointer; text-decoration: underline dotted; }
+.tview .sweepline .swc { display: flex; gap: 8px; align-items: baseline; margin-top: 4px; }
+.tview .sweepline .swc .opt { margin-left: auto; }
+.days { display: inline-flex; gap: 4px; }
+.days button { min-width: 38px; }
+.days button.on { background: var(--accent); color: #fff; border-color: transparent; }
 .tview .strips { margin-top: 26px; border-top: 1px solid var(--line); padding-top: 6px; }
 .tview .strips .wline { display: block; margin-top: 18px; }
 .tview .strips .wline b { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .6px; margin: 0 0 6px; color: var(--muted); }
@@ -635,8 +642,19 @@ function sessionCard(s, i) {
   const blocked = !c && s.bucket === 'needs' && s.detail;
   return {cls: `${s.bucket} ${s.starred ? 'starred' : ''} ${i && i.stale ? 'stale' : ''}`, hint: `Click or Enter to ${s.live ? 'jump to it' : 'resume it'}`, isNew: i && i.new,
           title: c ? c.headline : s.title, nd: c ? c.needs : blocked ? s.detail : i && i.building ? 'Reading the session…' : lastPara(s.preview), why: blocked,
-          note: i && i.why, chips: chips + state + replies,
+          note: keptWhy(s) || (i && i.why), chips: chips + state + replies,
           side: `<span class="pill ${s.bucket}">${esc(s.label)}</span><span class="agotxt">${esc(s.ago)}</span><button class="rowdone" data-done="${s.id}" title="Mark done (d)">Done ✓</button>`};
+}
+function keptWhy(s) { const k = ((DATA.home || {}).sweep || {}).kept || {}; return k[s.id] ? 'Kept this morning: ' + k[s.id] : ''; }
+let swOpen = false;
+function sweepLine() {
+  const S = (DATA.home || {}).sweep;
+  if (!S) return '';
+  const t = new Date(S.at * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false});
+  const closed = S.closed || [], line = esc(S.line).replace(/closed \d+/, m => closed.length ? `<a data-swclosed="1" title="See what it closed">${m}</a>` : m);
+  return `<div class="sweepline" title="The morning sweep ran at ${t}">Morning sweep · ${line}`
+    + (swOpen ? closed.map(c => `<div class="swc"><span>${esc(c.title)}</span>${c.done ? `<button class="opt" data-reopen="${c.id}" title="Put it back on the board">Reopen</button>` : '<span class="muted">reopened</span>'}</div>`).join('') : '')
+    + `</div>`;
 }
 function routineCard(r) {
   const found = r.attention && !r.failing ? r.attention : null, run = found || r.last || {};
@@ -715,6 +733,7 @@ function renderHome() {
   if (!CUR) CUR = NAV[0] || null;
   let h = `<div class="tview"><div class="tmain"><div class="chips">${agentChips()}</div>`;
   h += `<div class="thead"><h2>Needs you</h2><span class="n">${items.length}</span><span class="sp"></span>${triageOn() && T.reorder ? '<button class="primary reorder" data-reorder="1" title="Put the list in the newest order (r)">New order ready · r</button>' : ''}</div>`;
+  h += sweepLine();
   h += items.map((i, n) => homeCard(n, i.kind, i.x, tri[i.x.id])).join('') || `<div class="empty">Nothing needs you</div>`;
   h += `<div class="keys"><kbd>j</kbd>/<kbd>k</kbd> move · <kbd>⏎</kbd> or click to open · <kbd>1</kbd>–<kbd>9</kbd> open · <kbd>d</kbd> done · <kbd>z</kbd> remind${triageOn() ? ' · a reply button copies it, then jumps' : ''}</div></div>${homeStrips()}</div>`;
   const el = $('#list'); el.innerHTML = h;
@@ -731,6 +750,8 @@ function renderHome() {
   el.querySelectorAll('[data-done]').forEach(b => b.addEventListener('click', async e => { e.stopPropagation(); await api(`/api/sessions/${b.dataset.done}/done`, {}); refresh(true); }));
   el.querySelectorAll('[data-ack]').forEach(b => b.addEventListener('click', async e => { e.stopPropagation(); await api('/api/routines/ack', {id: b.dataset.ack}); refresh(true); }));
   const re = el.querySelector('[data-reorder]'); if (re) re.addEventListener('click', applyOrder);
+  const sc = el.querySelector('[data-swclosed]'); if (sc) sc.addEventListener('click', () => { swOpen = !swOpen; render(); });
+  el.querySelectorAll('[data-reopen]').forEach(b => b.addEventListener('click', async () => { await api(`/api/sessions/${b.dataset.reopen}/reopen`, {}); refresh(true); }));
 }
 const FR_NAME = 'Follow-ups &amp; Requests';
 function agentChips() {
@@ -1103,6 +1124,15 @@ function renderSettings() {
              sw('data-set="remote_control"', A.remote_control))
     + setRow('Check first', 'On Home, Claude reads what each waiting session last said, says what it needs from you, and suggests which to answer first. It uses your Claude plan: a quick Haiku call when sessions stop, and a Sonnet call to order them.',
              sw('data-set="triage"', A.triage))
+    + setRow('Morning sweep', 'Before your day starts, Claude reads the end of every open session on this Mac without resuming it. Finished ones are marked done and closed, the few that break something today if you don’t see them stay in Needs you with the reason, and the rest come back together at the return time. Running and blocked sessions, starred ones, reminders you set, and anything you were in during the last 30 minutes are left alone. It uses your Claude plan: a Sonnet call for every few sessions.',
+             sw('data-set="sweep"', SET.sweep.on))
+    + (SET.sweep.on ? setRow('Sweep at', 'If the Mac is asleep then, it sweeps when it wakes, until the return time.',
+             `<input type="text" data-set="sweep_at" value="${esc(SET.sweep.sweep_at)}" spellcheck="false">`)
+      + setRow('Parked sessions come back at', 'All at once, as one batch.',
+             `<input type="text" data-set="sweep_back" value="${esc(SET.sweep.sweep_back)}" spellcheck="false">`)
+      + setRow('Sweep on', '', `<span class="days">${[5, 6, 0, 1, 2, 3, 4].map(d => `<button class="${SET.sweep.sweep_days.includes(d) ? 'on' : ''}" data-day="${d}">${SET.sweep.day_names[d]}</button>`).join('')}</span>`)
+      + setRow('Keep at most', 'Sessions kept because something breaks today. More than that, and the most time-critical stay. Starred ones don’t count.',
+             `<input type="number" min="0" max="9" data-set="sweep_keep" value="${esc(SET.sweep.sweep_keep)}">`) : '')
     + setRow('Untimed follow-ups come up at', 'A follow-up with a time of its own comes up then instead.',
              `<input type="text" data-set="followup_hour" value="${esc(SET.followups.hour)}" spellcheck="false">`)
     + `</div>`;
@@ -1116,6 +1146,10 @@ function renderSettings() {
     setTimeout(() => loadSettings(true), 400);
   }));
   d.querySelectorAll('[data-act]').forEach(el => el.addEventListener('click', () => settingsAction(el)));
+  d.querySelectorAll('[data-day]').forEach(el => el.addEventListener('click', () => {
+    const n = Number(el.dataset.day), days = SET.sweep.sweep_days;
+    saveSetting('sweep_days', days.includes(n) ? days.filter(x => x !== n) : [...days, n]);
+  }));
   const enter = (sel, act) => { const i = $(sel, d); if (i) i.addEventListener('keydown', e => { if (e.key === 'Enter') settingsAction($(`[data-act="${act}"]`, d)); }); };
   enter('#tgToken', 'connect'); enter('#tgCode', 'pair'); enter('#peerSsh', 'peer-add');
 }

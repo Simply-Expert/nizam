@@ -344,6 +344,13 @@ class Reminders(BoardCase):
         self.assertEqual((s["bucket"], s["label"]), ("needs", "Reminder"))
         self.assertTrue(s["remind_due"])
 
+    def test_a_sweep_parked_session_says_so_when_it_comes_back(self):
+        self.chat(); self.live()
+        self.board.persist.remind(SID, self.now - 60, by="sweep")
+        s = self.row()
+        self.assertEqual((s["bucket"], s["label"]), ("needs", "Back from sweep"))
+        self.assertIn("morning sweep parked this", s["detail"])
+
     def test_working_and_real_needs_keep_their_state(self):
         self.chat(); self.live("busy", age=5)
         self.board.persist.remind(SID, self.now + 3600)
