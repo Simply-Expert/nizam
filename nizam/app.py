@@ -73,6 +73,7 @@ HOVER_LINGER_SECS = 0.3
 SPIN_SECS, SPIN_STEP = 1 / 30, 12
 CHIP_H, CHIP_AV, CHIP_MARGIN, CHIP_GAP, CHIP_COMPACT_W, CHIP_LIST_W = 52, 34, 10, 4, 46, 380
 CHIP_NEEDS_WEIGHT = 1.15
+DRAWER_AV, DRAWER_STEP, DRAWER_SHOWN = 26, 15, 3
 CHIP = "chip"
 LIMITS = "limits"
 UPDATE = "update"
@@ -517,6 +518,8 @@ class HoverListView(NSView):
         if i != self.hot:
             self.hot = i
             self.setNeedsDisplay_(True)
+            if i >= 0:
+                self.delegate.list_hovered(self, self.rows[i])
 
     def mouseEntered_(self, event):
         self._set_hot(self._row_at(event))
@@ -570,7 +573,14 @@ class HoverListView(NSView):
                 NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
                     NSMakeRect(4, y, b.size.width - 8, LIST_ROW_H), 6, 6).fill()
             tx = 12
-            if row.get("icon") in ROW_ICONS:
+            if row.get("avatar"):
+                mark, hex_str = row["avatar"]
+                d = LIST_ROW_H - 14
+                _hex_color(hex_str).setFill()
+                NSBezierPath.bezierPathWithOvalInRect_(NSMakeRect(10, y + 7, d, d)).fill()
+                _draw_centered(mark, 10 + d / 2, y + 7 + d / 2, 9.5, NSFontWeightSemibold, NSColor.whiteColor(), True)
+                tx = 10 + d + 9
+            elif row.get("icon") in ROW_ICONS:
                 symbol, glyph, color_fn = ROW_ICONS[row["icon"]]
                 img = _symbol(symbol, color_fn(), NSFont.systemFontOfSize_(11))
                 box = NSMakeRect(12, y + (LIST_ROW_H - LIST_ICON) / 2, LIST_ICON, LIST_ICON)
@@ -610,12 +620,46 @@ def _text_size(s, size, weight):
         NSFontAttributeName: NSFont.systemFontOfSize_weight_(size, weight)}).size()
 
 
-def _draw_centered(s, cx, cy, size, weight, color):
+def _draw_centered(s, cx, cy, size, weight, color, flipped=False):
     """Centres the capitals on (cx, cy), not the line box, which carries descender room below."""
     font = NSFont.systemFontOfSize_weight_(size, weight)
     a = NSAttributedString.alloc().initWithString_attributes_(s, {
         NSFontAttributeName: font, NSForegroundColorAttributeName: color})
-    a.drawAtPoint_(NSMakePoint(cx - a.size().width / 2, cy - font.capHeight() / 2 + font.descender()))
+    y = cy - a.size().height / 2 if flipped else cy - font.capHeight() / 2 + font.descender()
+    a.drawAtPoint_(NSMakePoint(cx - a.size().width / 2, y))
+
+
+def _drawer_stack_w(a):
+    return DRAWER_AV + DRAWER_STEP * (min(len(a["members"]), DRAWER_SHOWN) - 1)
+
+
+def _drawer_due(a):
+    return f"{a['due']} due" if a["due"] else ""
+
+
+def _drawer_w(a):
+    w = 10 + _drawer_stack_w(a) + 9 + _text_size(a["name"], 13, NSFontWeightSemibold).width + 14
+    return w + (_text_size(_drawer_due(a), 10.5, NSFontWeightSemibold).width + 8 if a["due"] else 0)
+
+
+def _draw_drawer(a, x0, mid):
+    shown = a["members"][:DRAWER_SHOWN]
+    for i, m in reversed(list(enumerate(shown))):
+        x = x0 + 10 + DRAWER_STEP * i
+        ring = NSMakeRect(x - 1.5, mid - DRAWER_AV / 2 - 1.5, DRAWER_AV + 3, DRAWER_AV + 3)
+        NSColor.windowBackgroundColor().setFill()
+        NSBezierPath.bezierPathWithOvalInRect_(ring).fill()
+        _hex_color(m["color"], 0.45).setFill()
+        NSBezierPath.bezierPathWithOvalInRect_(NSMakeRect(x, mid - DRAWER_AV / 2, DRAWER_AV, DRAWER_AV)).fill()
+        _draw_centered(m["initials"], x + DRAWER_AV / 2, mid, 10, NSFontWeightSemibold,
+                       NSColor.whiteColor().colorWithAlphaComponent_(0.75))
+    tx = x0 + 10 + _drawer_stack_w(a) + 9
+    _draw_text(a["name"], NSMakeRect(tx, mid - 9, 200, 18), 13, NSFontWeightSemibold, NSColor.secondaryLabelColor())
+    if a["due"]:
+        dx = tx + _text_size(a["name"], 13, NSFontWeightSemibold).width + 8
+        due = _drawer_due(a)
+        _draw_centered(due, dx + _text_size(due, 10.5, NSFontWeightSemibold).width / 2, mid, 10.5,
+                       NSFontWeightSemibold, NSColor.systemRedColor())
 
 
 class TeamChipView(NSView):
@@ -650,6 +694,8 @@ class TeamChipView(NSView):
     @objc.python_method
     def _layout(self):
         def named_w(a):
+            if a.get("drawer"):
+                return _drawer_w(a)
             return CHIP_AV + 27 + _text_size(a["name"], 13, NSFontWeightSemibold).width
         return chip.layout(list(self.agents), self.bounds().size.width, named_w, CHIP_COMPACT_W, CHIP_GAP,
                            CHIP_NEEDS_WEIGHT)
@@ -685,6 +731,9 @@ class TeamChipView(NSView):
             elif a["root"] == self.hot:
                 NSColor.labelColor().colorWithAlphaComponent_(0.08).setFill()
                 pill.fill()
+            if a.get("drawer"):
+                _draw_drawer(a, x0, mid)
+                continue
             av = NSMakeRect(x0 + 4, mid - CHIP_AV / 2, CHIP_AV, CHIP_AV)
             _hex_color(a["color"], 0.45 if a["compact"] else 1.0).setFill()
             NSBezierPath.bezierPathWithOvalInRect_(av).fill()
@@ -846,6 +895,9 @@ class AppDelegate(NSObject):
     chip_view = objc.ivar()
     chip_list_panel = objc.ivar()
     chip_list_view = objc.ivar()
+    chip_sub_panel = objc.ivar()
+    chip_sub_view = objc.ivar()
+    chip_sub_root = objc.ivar()
     chip_root = objc.ivar()
     chip_x = objc.ivar()
     chip_cards = objc.ivar()
@@ -880,6 +932,7 @@ class AppDelegate(NSObject):
         self.list_panel, self.list_view = make_list_panel(self)
         self.chip, self.chip_view = make_chip_panel(self)
         self.chip_list_panel, self.chip_list_view = make_list_panel(self, CHIP_LIST_W)
+        self.chip_sub_panel, self.chip_sub_view = make_list_panel(self, CHIP_LIST_W)
         self._restore_badge()
         self._restore_chip()
         if self.board.persist.data["prefs"].get("badge", True):
@@ -1086,6 +1139,47 @@ class AppDelegate(NSObject):
         self.chip_root = None
         self.chip.removeChildWindow_(self.chip_list_panel)
         self.chip_list_panel.orderOut_(None)
+        self.hide_chip_sub()
+
+    @objc.python_method
+    def hide_chip_sub(self):
+        self.chip_sub_root = None
+        self.chip.removeChildWindow_(self.chip_sub_panel)
+        self.chip_sub_panel.orderOut_(None)
+
+    @objc.python_method
+    def _agent_rows(self, root, name):
+        return chip.rows(self.snap, root, self.chip_cards) + [
+            {"id": None, "new": root, "icon": "new", "title": "New session", "sub": f"Start Claude in {name}"}]
+
+    @objc.python_method
+    def list_hovered(self, view, row):
+        if view is self.chip_list_view and row.get("agent") and row["agent"] != self.chip_sub_root:
+            self.chip_sub_root = row["agent"]
+            self._sync_chip_sub()
+
+    @objc.python_method
+    def _sync_chip_sub(self):
+        drawer = next((a for a in self.chip_view.agents if a.get("drawer")), None)
+        m = next((m for m in drawer["members"] if m["root"] == self.chip_sub_root), None) if drawer else None
+        if not m or not self.chip_list_panel.isVisible():
+            self.hide_chip_sub()
+            return
+        v = self.chip_sub_view
+        v.bucket, v.head, v.rows = CHIP, m["name"], [{**r, CHIP: True} for r in self._agent_rows(m["root"], m["name"])]
+        h = v.desired_height()
+        lf = self.chip_list_panel.frame()
+        screen = (self.chip.screen() or NSScreen.mainScreen()).visibleFrame()
+        x = lf.origin.x - CHIP_LIST_W - 4
+        if x < screen.origin.x:
+            x = lf.origin.x + lf.size.width + 4
+        i = next((i for i, r in enumerate(self.chip_list_view.rows) if r.get("agent") == m["root"]), 0)
+        top = lf.origin.y + lf.size.height - i * LIST_ROW_H
+        y = min(max(top - h, lf.origin.y), screen.origin.y + screen.size.height - h)
+        self.chip_sub_panel.setFrame_display_(NSMakeRect(x, y, CHIP_LIST_W, h), True)
+        v.setNeedsDisplay_(True)
+        if self.chip_sub_panel.parentWindow() is None:
+            self.chip.addChildWindow_ordered_(self.chip_sub_panel, NSWindowAbove)
 
     @objc.python_method
     def _sync_chip_list(self):
@@ -1093,11 +1187,15 @@ class AppDelegate(NSObject):
         if not a:
             self.chip.removeChildWindow_(self.chip_list_panel)
             self.chip_list_panel.orderOut_(None)
+            self.hide_chip_sub()
             return
-        new = {"id": None, "new": a["root"], "icon": "new", "title": "New session", "sub": f"Start Claude in {a['name']}"}
-        rows = chip.rows(self.snap, self.chip_root, self.chip_cards)
+        if a.get("drawer"):
+            head, rows = f"Quiet for {chip.IDLE_AFTER // 3600} hours or more", chip.rows(self.snap, chip.DRAWER)
+        else:
+            head, rows = a["name"], self._agent_rows(a["root"], a["name"])
+            self.hide_chip_sub()
         v = self.chip_list_view
-        v.bucket, v.head, v.rows = CHIP, a["name"], [{**r, CHIP: True} for r in rows + [new]]
+        v.bucket, v.head, v.rows = CHIP, head, [{**r, CHIP: True} for r in rows]
         h = v.desired_height()
         frame = self.chip.frame()
         screen = (self.chip.screen() or NSScreen.mainScreen()).visibleFrame()
@@ -1106,17 +1204,21 @@ class AppDelegate(NSObject):
         y = frame.origin.y + CHIP_H + 4
         if y + h > screen.origin.y + screen.size.height:
             y = frame.origin.y - 4 - h
-            v.rows = v.rows[-1:] + v.rows[:-1]   # New session stays nearest the chip
+            if not a.get("drawer"):
+                v.rows = v.rows[-1:] + v.rows[:-1]   # New session stays nearest the chip
         self.chip_list_panel.setFrame_display_(NSMakeRect(x, y, CHIP_LIST_W, h), True)
         v.setNeedsDisplay_(True)
         if self.chip_list_panel.parentWindow() is None:
             self.chip.addChildWindow_ordered_(self.chip_list_panel, NSWindowAbove)
+        if self.chip_sub_root:
+            self._sync_chip_sub()
 
     @objc.python_method
     def chip_clicked(self, root):
         self.hide_chip_list()
         self._show_board(self.chip_view)
-        self.vc.show_agent(root)
+        if root != chip.DRAWER:
+            self.vc.show_agent(root)
 
     def didWake_(self, _note):
         telegram.woke()
@@ -1142,7 +1244,8 @@ class AppDelegate(NSObject):
         p = NSEvent.mouseLocation()
         if not (NSPointInRect(p, self.badge.frame()) or (self.list_panel.isVisible() and NSPointInRect(p, self.list_panel.frame()))):
             self.hide_list()
-        if not (NSPointInRect(p, self.chip.frame()) or (self.chip_list_panel.isVisible() and NSPointInRect(p, self.chip_list_panel.frame()))):
+        if not any(w.isVisible() and NSPointInRect(p, w.frame())
+                   for w in (self.chip, self.chip_list_panel, self.chip_sub_panel)):
             self.hide_chip_list()
 
     @objc.python_method
@@ -1195,6 +1298,9 @@ class AppDelegate(NSObject):
             return
         if row.get("session"):
             self._open_session(row["session"])
+            return
+        if row.get("agent"):
+            self.chip_clicked(row["agent"])
             return
         self._show_board(self.chip_view if row.get(CHIP) else self.badge_view)
         if row["id"]:

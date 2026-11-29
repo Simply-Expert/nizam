@@ -6,18 +6,43 @@ urgency, so each one stays where your eye expects it.
 from __future__ import annotations
 
 import hashlib
+import re
+import time
+
+from .state import _ago
 
 PALETTE = ["#c2410c", "#7c3aed", "#059669", "#be185d", "#2563eb", "#0e7490", "#a16207", "#4f46e5", "#b91c1c", "#0f766e"]
 STATES = ("needs", "working", "inbox", "quiet")
 ROWS_MAX = 10
 FOLLOWUPS_MAX = 4
+IDLE_AFTER = 12 * 3600
+DRAWER = "@idle"
+
+
+def _words(name: str) -> list[str]:
+    return re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+", name.split(" · ")[0].replace("_", " "))
 
 
 def initials(name: str) -> str:
-    words = [w for w in name.replace("-", " ").replace("_", " ").split() if w]
+    words = _words(name)
     if len(words) >= 2:
         return (words[0][0] + words[1][0]).upper()
     return (words[0][:2] if words else "?").upper()
+
+
+def _unique_initials(names: list[str]) -> list[str]:
+    """Earlier names keep their initials; a later clash takes its first letter plus another one,
+    trying the last word's letters first (nizam after Noory infrastructure becomes NZ)."""
+    taken, out = set(), []
+    for name in names:
+        words = _words(name) or ["?"]
+        first = words[0][0].upper()
+        rest = (words[-1] if len(words) > 1 else words[-1][1:]) + "".join(words[:-1])[1:]
+        pick = next((c for c in [initials(name)] + [first + ch.upper() for ch in rest] if c not in taken),
+                    initials(name))
+        taken.add(pick)
+        out.append(pick)
+    return out
 
 
 def color(root: str) -> str:
@@ -34,11 +59,17 @@ def _open_followups(snap: dict, root: str) -> list[dict]:
     return [f for f in snap.get("followups", []) if f["agent"] == root and not f.get("in_session")]
 
 
-def agents(snap: dict) -> list[dict]:
-    out = []
-    for a in _order(snap):
+def agents(snap: dict, now: float | None = None) -> list[dict]:
+    """Agents with nothing needing you and no session activity for IDLE_AFTER fold into one drawer at the end."""
+    now = time.time() if now is None else now
+    ordered = _order(snap)
+    marks = dict(zip((a["root"] for a in ordered), _unique_initials([a["display_name"] for a in ordered])))
+    out, idle = [], []
+    for a in ordered:
         root = a["root"]
-        live = [s for s in snap["sessions"] if s["agent"] == root and s["bucket"] in ("needs", "working", "inbox")]
+        mine = [s for s in snap["sessions"] if s["agent"] == root]
+        last = max((s.get("last_activity") or 0 for s in mine), default=0)
+        live = [s for s in mine if s["bucket"] in ("needs", "working", "inbox")]
         broken = [r for r in snap.get("routines", []) if r["agent"] == root and (r["failing"] or r["attention"])]
         due = sum(f["due"] != "upcoming" for f in _open_followups(snap, root))
         first = {b: next((s for s in live if s["bucket"] == b), None) for b in ("needs", "working", "inbox")}
@@ -56,15 +87,31 @@ def agents(snap: dict) -> list[dict]:
             state, status = "quiet", f"{due} follow-up{'s' * (due != 1)} due" if due else ""
         if state == "quiet" and not due and not a.get("pinned"):
             continue
-        out.append({"root": root, "name": a["display_name"], "initials": initials(a["display_name"]),
-                    "color": color(root), "state": state, "status": status, "due": due,
-                    "compact": state == "quiet"})
+        entry = {"root": root, "name": a["display_name"], "initials": marks[root], "color": color(root),
+                 "state": state, "status": status, "due": due, "compact": state == "quiet", "last": last}
+        (idle if state in ("inbox", "quiet") and now - last >= IDLE_AFTER else out).append(entry)
+    if idle:
+        out.append({"root": DRAWER, "name": f"{len(idle)} idle", "initials": "", "color": "#6b7280",
+                    "state": "quiet", "status": "", "due": sum(m["due"] for m in idle), "compact": True,
+                    "drawer": True, "members": idle})
     return out
+
+
+def _idle_row(m: dict, now: float) -> dict:
+    when = f"Your turn · {_ago(now - m['last'])}" if m["state"] == "inbox" else (
+        f"Last active {_ago(now - m['last'])} ago" if m["last"] else "No recent sessions")
+    due = f" · {m['due']} due" if m["due"] else ""
+    return {"id": None, "agent": m["root"], "avatar": (m["initials"], m["color"]), "title": m["name"],
+            "sub": when + due}
 
 
 def rows(snap: dict, root: str, cards: dict | None = None) -> list[dict]:
     """What hovering an agent lists: its open sessions (a closed one only when starred), routines that
-    need a look, then follow-ups that are due or late."""
+    need a look, then follow-ups that are due or late. The idle drawer lists its agents instead."""
+    if root == DRAWER:
+        now = time.time()
+        drawer = next((a for a in agents(snap, now) if a["root"] == DRAWER), None)
+        return [_idle_row(m, now) for m in drawer["members"]] if drawer else []
     cards = cards or {}
     out = []
     for s in snap["sessions"]:
@@ -96,7 +143,7 @@ def layout(agents: list[dict], width: float, named_w, compact_w: float, gap: flo
     quiet = [a for a in agents if a["compact"]]
     room = width - 12 - gap * (len(agents) - 1)
     named = sum(named_w(a) for a in quiet) + full_min * (len(agents) - len(quiet)) <= room
-    quiet_w = [named_w(a) if named else compact_w for a in quiet]
+    quiet_w = [named_w(a) if named or a.get("drawer") else compact_w for a in quiet]
     weight = lambda a: needs_weight if a["state"] == "needs" else 1
     weights = sum(weight(a) for a in agents if not a["compact"])
     free = room - sum(quiet_w)

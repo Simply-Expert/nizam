@@ -1,3 +1,4 @@
+import time
 import unittest
 
 import fixtures  # noqa: F401  (puts the repo on sys.path)
@@ -8,9 +9,13 @@ def agent(root, name=None, pinned=False):
     return {"root": root, "display_name": name or root.strip("/"), "pinned": pinned}
 
 
-def session(sid, root, bucket, label="", ago="2m", starred=False):
+NOW = time.time()
+DAY = 86400
+
+
+def session(sid, root, bucket, label="", ago="2m", starred=False, at=NOW):
     return {"id": sid, "agent": root, "bucket": bucket, "label": label or bucket, "ago": ago,
-            "title": sid, "starred": starred}
+            "title": sid, "starred": starred, "last_activity": at}
 
 
 def followup(fid, root, due="upcoming", at=0.0, in_session=False):
@@ -29,7 +34,8 @@ def snap(agents, sessions=(), followups=(), routines=(), order=()):
 class Agents(unittest.TestCase):
     def test_keeps_the_board_order_not_urgency(self):
         s = snap([agent("/a"), agent("/b"), agent("/c", pinned=True)],
-                 [session("1", "/a", "working"), session("2", "/b", "needs")], order=["/a", "/b"])
+                 [session("1", "/a", "working"), session("2", "/b", "needs"), session("3", "/c", "closed")],
+                 order=["/a", "/b"])
         self.assertEqual([a["root"] for a in chip.agents(s)], ["/c", "/a", "/b"])
 
     def test_state_is_the_most_pressing_session(self):
@@ -50,7 +56,7 @@ class Agents(unittest.TestCase):
 
     def test_quiet_agents_drop_out_unless_pinned_or_something_is_due(self):
         s = snap([agent("/idle"), agent("/pinned", pinned=True), agent("/due")],
-                 [session("1", "/idle", "closed")], [followup("f", "/due", "today")])
+                 [session(r, r, "closed") for r in ("/idle", "/pinned", "/due")], [followup("f", "/due", "today")])
         got = {a["root"]: a for a in chip.agents(s)}
         self.assertNotIn("/idle", got)
         self.assertEqual((got["/pinned"]["compact"], got["/pinned"]["due"]), (True, 0))
@@ -64,6 +70,41 @@ class Agents(unittest.TestCase):
         self.assertEqual(chip.initials("Noory backend"), "NB")
         self.assertEqual(chip.initials("growth"), "GR")
         self.assertEqual(chip.initials("books-curator"), "BC")
+        self.assertEqual(chip.initials("NooryBackend"), "NB")
+        self.assertEqual(chip.initials("NooryRNClient"), "NR")
+        self.assertEqual(chip.initials("the-genius · mini"), "TG")
+
+    def test_initials_never_repeat_and_the_first_in_board_order_keeps_its_own(self):
+        s = snap([agent("/i", "Noory infrastructure"), agent("/n", "nizam"), agent("/g", "the-genius"),
+                  agent("/e", "TheGrowthEngine")], [session(r, r, "working") for r in ("/i", "/n", "/g", "/e")],
+                 order=["/i", "/n", "/g", "/e"])
+        self.assertEqual([a["initials"] for a in chip.agents(s)], ["NI", "NZ", "TG", "TE"])
+
+
+class IdleDrawer(unittest.TestCase):
+    def test_agents_quiet_for_a_while_fold_into_one_drawer_at_the_end(self):
+        s = snap([agent("/old", pinned=True), agent("/stale"), agent("/fresh")],
+                 [session("1", "/old", "closed", at=NOW - 3 * DAY), session("2", "/stale", "inbox", at=NOW - 3 * DAY),
+                  session("3", "/fresh", "inbox", at=NOW - 3600)],
+                 [followup("f", "/stale", "late"), followup("g", "/stale", "today")], order=["/old", "/stale", "/fresh"])
+        got = chip.agents(s, NOW)
+        self.assertEqual([a["root"] for a in got], ["/fresh", chip.DRAWER])
+        drawer = got[-1]
+        self.assertEqual(([m["root"] for m in drawer["members"]], drawer["name"], drawer["due"]),
+                         (["/old", "/stale"], "2 idle", 2))
+
+    def test_what_needs_you_or_is_working_never_folds_away(self):
+        s = snap([agent("/a"), agent("/b"), agent("/c")],
+                 [session("1", "/a", "needs", at=NOW - 5 * DAY), session("2", "/b", "working", at=NOW - 5 * DAY)],
+                 routines=[routine("x", "/c", failing=True)])
+        self.assertEqual([a["root"] for a in chip.agents(s, NOW)], ["/a", "/b", "/c"])
+
+    def test_hovering_the_drawer_lists_its_agents(self):
+        s = snap([agent("/a", "Chatla App"), agent("/b", pinned=True)],
+                 [session("1", "/a", "inbox", at=NOW - 3 * DAY)], [followup("f", "/a", "late")])
+        got = chip.rows(s, chip.DRAWER)
+        self.assertEqual([(r["agent"], r["title"], r["sub"]) for r in got],
+                         [("/b", "b", "No recent sessions"), ("/a", "Chatla App", "Your turn · 3d · 1 due")])
 
 
 class Rows(unittest.TestCase):
@@ -107,6 +148,10 @@ class Layout(unittest.TestCase):
     def test_quiet_agents_shrink_to_the_avatar_when_busy_agents_need_the_room(self):
         agents = [self.seg("a"), self.seg("b"), self.seg("c", "working"), self.seg("d", "working")]
         self.assertEqual(self.widths(agents, 500)[:2], [46, 46])
+
+    def test_the_idle_drawer_keeps_its_width_when_others_shrink(self):
+        agents = [self.seg("a"), {**self.seg("idle"), "drawer": True}, self.seg("c", "working"), self.seg("d", "working")]
+        self.assertEqual(self.widths(agents, 500)[:2], [46, 100])
 
     def test_busy_agents_share_what_named_quiet_agents_leave(self):
         self.assertEqual(self.widths([self.seg("a"), self.seg("b", "working")], 600), [100, 484])
