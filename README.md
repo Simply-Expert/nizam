@@ -376,7 +376,8 @@ Sessions Nizam starts or resumes in a terminal have Remote Control on too (`clau
 so you can pick any of them up in the Claude app. *Reachable from your phone* in Settings turns this
 off. It needs a claude.ai sign-in, and without one Nizam leaves the flag out.
 
-Sessions started from the phone start in `acceptEdits` mode. Settings, under *Phone*, changes that and the idle time; so do
+Every session Nizam starts, from the board, the menu bar or the phone, starts in `acceptEdits` mode.
+*New sessions start in* in Settings changes that, and *Phone* sets the idle time; so do
 `permission_mode` (`default`, `acceptEdits`, `plan`, `auto`) and `idle_hours` (`0` for never) in
 `~/.nizam/telegram.json`.
 The bot can also message you first. `/notify on` (or `nizam telegram notify on`) sends you what newly

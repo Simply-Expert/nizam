@@ -867,11 +867,10 @@ async function startFollowup(f, btn) {
   if (_startingFollowup === f.id) return;
   _startingFollowup = f.id;
   if (btn) { btn.disabled = true; btn.textContent = 'Starting…'; }
-  const last = DATA.prefs.last_start || {};
   const prompt = `Follow-up due ${f.date}${f.time ? ' ' + f.time : ''}: ${f.title}\n\n${(f.body || '').slice(0, 1500)}\n\nThis comes from FOLLOWUPS.md. When it is handled, record the outcome where it belongs and delete the item from that file.`;
   let r;
   try {
-    r = await api('/api/start', {cwd: f.cwd, prompt, permission_mode: last.permission_mode || 'acceptEdits', title: f.title.slice(0, 90), followup: f.id});
+    r = await api('/api/start', {cwd: f.cwd, prompt, title: f.title.slice(0, 90), followup: f.id});
   } catch (e) {
     r = {error: "Couldn't start it: " + e.message};
   } finally {
@@ -965,8 +964,7 @@ function renderRoutine(d, r) {
     ${r.kind === 'script' ? `<div class="prompt" style="margin-top:12px">$ ${esc(r.command)}${r.about ? '\n' + esc(r.about) : ''}</div>` : ''}
     <div class="path">${esc(r.file)} · the agent edits this file${L && L.log ? `<br>${esc(L.log)}` : ''}</div>`;
   const startSession = async (prompt, title) => {
-    const last = DATA.prefs.last_start || {};
-    const res = await api('/api/start', {cwd: r.cwd, prompt, permission_mode: last.permission_mode || 'acceptEdits', title});
+    const res = await api('/api/start', {cwd: r.cwd, prompt, title});
     if (res.error) { toast(res.error); return; }
     toast('Session started', true); setTimeout(() => refresh(true), 1500);
   };
@@ -1095,9 +1093,7 @@ function renderSettings() {
       h += setRow('Away means', 'No keyboard or mouse input on this Mac for this long. Whatever is still waiting then is sent.',
                   `<input type="number" min="1" max="240" data-set="away_minutes" value="${esc(T.away_minutes)}"> min`);
   }
-  h += setRow('Phone sessions start in', 'The permission mode of sessions you open in the Claude app on an awake agent.',
-              `<select data-set="permission_mode">${opts(T.modes.map(m => [m, MODE_LABEL[m] || m]), T.permission_mode)}</select>`)
-    + setRow('Back to sleep after', 'An awake agent with no session activity for this long goes back to sleep.',
+  h += setRow('Back to sleep after', 'An awake agent with no session activity for this long goes back to sleep.',
              `<select data-set="idle_hours">${opts([...new Set([...IDLE_HOURS, T.idle_hours])].map(n => [n, n ? `${n} hour${n > 1 ? 's' : ''}` : 'Never']), T.idle_hours)}</select>`)
     + `</div>`;
 
@@ -1114,6 +1110,8 @@ function renderSettings() {
     + `</div>`;
 
   h += `<div class="set"><h2>Sessions and follow-ups</h2>`
+    + setRow('New sessions start in', 'The permission mode of every session Nizam starts: ＋ New, follow-ups, routines, the menu bar, and agents woken from your phone. New session with options… can pick another for one session.',
+             `<select data-set="permission_mode">${opts(T.modes.map(m => [m, MODE_LABEL[m] || m]), T.permission_mode)}</select>`)
     + setRow('New sessions open in', A.launcher === 'Claude'
                ? 'Where ＋ New, Start session and follow-ups open. The Claude app opens on the folder with the task typed in; pick the permission mode there and send it.'
                : 'Where ＋ New, Start session and follow-ups open.',
@@ -1247,9 +1245,8 @@ function toast(msg, ok) { const t = $('#toast'); t.textContent = msg; t.style.ba
 /* ---------- new session ---------- */
 async function quickStart(agentRoot, areaRel) {
   const a = agentOf(agentRoot); if (!a) return openModal(agentRoot, areaRel);
-  const last = DATA.prefs.last_start || {};
   const cwd = areaRel ? a.root + '/' + areaRel : a.root;
-  const r = await api('/api/start', {cwd, prompt: '', permission_mode: last.permission_mode || 'acceptEdits', worktree: false, paste: false});
+  const r = await api('/api/start', {cwd, prompt: '', worktree: false, paste: false});
   if (r.error) { toast(r.error); return; }
   toast(`Started in ${a.display_name}${areaRel ? ' › ' + areaRel : ''}`, true);
   setTimeout(() => refresh(true), 1500);
@@ -1267,7 +1264,7 @@ function openModal(agentRoot, areaRel) {
   if (!sel.value && DATA.agents[0]) sel.value = sortedAgents()[0].root;
   fillAreas(areaRel !== undefined && areaRel !== null ? areaRel : (SEL.agent === sel.value ? SEL.area : ''));
   syncWhere();
-  $('#mPerm').value = last.permission_mode || 'acceptEdits';
+  $('#mPerm').value = DATA.start_mode || 'acceptEdits';
   $('#mLauncher').value = DATA.prefs.launcher || 'Terminal';
   $('#mPrompt').value = '';
   updateCmd();

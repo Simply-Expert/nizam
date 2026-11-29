@@ -202,6 +202,10 @@ def load_config() -> dict:
     return _load(CONFIG_FILE)
 
 
+def start_mode() -> str:
+    return load_config().get("permission_mode", DEFAULT_PERMISSION_MODE)
+
+
 def save_config(d: dict) -> None:
     _save(CONFIG_FILE, d)
 

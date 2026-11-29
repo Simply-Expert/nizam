@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import home, peers, reminders, routines, settings, sweep, terminal, triage
+from . import home, peers, reminders, routines, settings, sweep, telegram, terminal, triage
 from .agents import display_path, load_agent
 from .paths import PORT_FILE, ensure_dirs
 from .state import LOOKBACK, Board
@@ -114,7 +114,7 @@ class Handler(BaseHTTPRequestHandler):
             t = triage.get()
             view = t.view(snap) if t else {"enabled": False}
             now = snap["generated_at"]
-            return self._json({**snap, "triage": view,
+            return self._json({**snap, "triage": view, "start_mode": telegram.start_mode(),
                                "home": home.build(snap, view, routines.runs_since(now - home.RECENT_SECS), now,
                                                   [] if self._peer() else peers.recents(now))})
         if u.path == "/api/settings":
@@ -219,12 +219,11 @@ class Handler(BaseHTTPRequestHandler):
             if body.get("worktree") and not terminal.git_root(cwd):
                 return self._json({"error": "Not a git repository, so no worktree can be created"}, 400)
             sid = terminal.start(cwd, prompt=str(body.get("prompt") or ""),
-                                 permission_mode=str(body.get("permission_mode") or "acceptEdits"),
+                                 permission_mode=str(body.get("permission_mode") or telegram.start_mode()),
                                  worktree=bool(body.get("worktree")), paste_only=bool(body.get("paste")),
                                  launcher=term if body.get("worktree") else launcher,
                                  remote=terminal.remote_for(prefs, str(body.get("title") or "")))
-            b.persist.set_pref("last_start", {"cwd": cwd, "permission_mode": body.get("permission_mode"),
-                                              "at": time.time()})
+            b.persist.set_pref("last_start", {"cwd": cwd, "at": time.time()})
             if sid and body.get("title"):
                 b.persist.rename(sid, str(body["title"]))
             fu = next((f for f in b.snapshot().get("followups", []) if f["id"] == body.get("followup")), None)
@@ -268,7 +267,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True})
 
         if parts[:2] == ["api", "agents"] and parts[2:] in (["wake"], ["sleep"]):
-            from . import remote, telegram
+            from . import remote
             a = next((x for x in b.snapshot()["agents"] if x["root"] == body.get("root")), None)
             if not a:
                 return self._json({"error": "unknown agent"}, 404)
@@ -276,7 +275,7 @@ class Handler(BaseHTTPRequestHandler):
                 stopped = remote.stop(Path(a["root"]))
                 b.invalidate()
                 return self._json({"ok": True, "stopped": stopped})
-            mode = telegram.load_config().get("permission_mode", telegram.DEFAULT_PERMISSION_MODE)
+            mode = telegram.start_mode()
             try:
                 rec = remote.wake(Path(a["root"]), a["display_name"], mode)
             except remote.WakeError as e:
@@ -377,7 +376,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "unknown action"}, 400)
 
         if parts[:2] == ["api", "settings"]:
-            from . import telegram, update
+            from . import update
             action = parts[2] if len(parts) == 3 else None
             try:
                 if action is None:

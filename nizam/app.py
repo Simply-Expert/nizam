@@ -1339,8 +1339,8 @@ class AppDelegate(NSObject):
     @objc.python_method
     def _start_session(self, cwd):
         prefs = self.board.persist.data["prefs"]
-        mode = (prefs.get("last_start") or {}).get("permission_mode") or "acceptEdits"
-        self.board.persist.set_pref("last_start", {"cwd": cwd, "permission_mode": mode, "at": time.time()})
+        mode = telegram.start_mode()
+        self.board.persist.set_pref("last_start", {"cwd": cwd, "at": time.time()})
         if self._on_peer(["api", "start"], {"cwd": cwd, "prompt": "", "permission_mode": mode}):
             return
         threading.Thread(target=terminal.start, daemon=True, kwargs={
