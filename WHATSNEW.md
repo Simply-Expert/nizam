@@ -2,6 +2,25 @@
 
 The newest release is at the top.
 
+## 0.6.2 · 30 Nov 2026
+
+- **Morning sweep: tidy the sessions left open overnight.** Off until you turn it on in Settings.
+  At 06:45 Saturday to Thursday (or when the Mac wakes, if it was asleep then), Claude reads how
+  each open session ended. Finished ones are marked done and their windows closed. Up to three
+  that would break something today stay in *Needs you* with the reason on the card. The rest are
+  parked until 11:00, then all come back with one notification. Running, blocked, starred and
+  recently touched sessions are left alone. `nizam sweep --dry-run` previews it.
+- **New sessions start in the mode Settings says.** *New sessions start in*, under *Sessions and
+  follow-ups*, now covers every start: ＋ New, follow-ups, routines, the menu bar and the phone.
+  Before, one start in Accept edits made every later start use it too.
+- **Team chip: idle agents fold into one drawer.** Agents with nothing going on for 12 hours sit
+  together at the end of the chip; hover it to reach each one. Initials no longer clash (NooryBackend
+  and NooryRNClient were both NO), and *Your turn (3)* counts the sessions waiting on you.
+- **The menu bar app comes back after a restart.** A restart could leave Nizam thinking it was
+  already running, so it quit at login and the badge and chip stayed hidden.
+- **A slow board no longer holds clicks back.** Clicks made while the board was slow to refresh
+  could run all at once when it caught up, so one *Start session* could start several sessions.
+
 ## 0.6.1 · 27 Nov 2026
 
 - **Other Macs: see and drive another Mac's Nizam from this one.** Add a Mac in *Settings > Other
