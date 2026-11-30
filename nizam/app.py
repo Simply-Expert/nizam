@@ -1324,8 +1324,13 @@ class AppDelegate(NSObject):
         prefs = self.board.persist.data["prefs"]
         if self._on_peer(["api", "sessions", s["id"], "open"], {}):
             return
-        threading.Thread(target=terminal.open_session, daemon=True,
-                         args=(s, terminal.terminal_for(prefs), False, terminal.remote_for(prefs))).start()
+
+        def go():
+            # Going to a session that came back is coming back to it.
+            if terminal.open_session(s, terminal.terminal_for(prefs), False, terminal.remote_for(prefs)) and s["remind_due"]:
+                self.board.persist.remind(s["id"], None)
+                self.board.invalidate()
+        threading.Thread(target=go, daemon=True).start()
 
     @objc.python_method
     def _on_peer(self, parts, body):

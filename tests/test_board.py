@@ -367,6 +367,15 @@ class Reminders(BoardCase):
         self.assertEqual(self.row()["bucket"], "inbox")
         self.assertNotIn(SID, self.board.persist.data["reminders"])
 
+    def test_resuming_it_once_back_clears_it(self):
+        self.chat()
+        self.board.persist.remind(SID, self.now - 60, by="sweep")
+        fx.write_runtime(self.home, SID, self.cwd, os.getpid(), started=self.now - 120)
+        self.assertEqual(self.row()["label"], "Back from sweep")
+        fx.write_runtime(self.home, SID, self.cwd, os.getpid(), started=self.now - 5)
+        self.assertEqual(self.row()["bucket"], "inbox")
+        self.assertNotIn(SID, self.board.persist.data["reminders"])
+
     def test_no_auto_done_while_set(self):
         self.chat(age=3 * 86400)
         self.board.persist.remind(SID, self.now + 3600)

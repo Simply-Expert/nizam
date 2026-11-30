@@ -436,8 +436,8 @@ class Board:
                 self.persist.reopen(sid)
                 done = None
             remind = reminders.get(sid)
-            if remind and (t.last_prompt_ts or 0) > remind["set"]:
-                # You wrote to it, so you came back without the reminder.
+            if remind and ((t.last_prompt_ts or 0) > remind["set"] or (rt and rt.started_at > remind["at"])):
+                # You wrote to it, or resumed it once it was back, so the reminder has done its job.
                 self.persist.remind(sid, None)
                 remind = None
             if not done and not remind and now - last_activity > AUTO_DONE_AFTER and reopened.get(sid, 0) < last_activity:
