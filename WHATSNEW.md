@@ -2,6 +2,12 @@
 
 The newest release is at the top.
 
+## 0.6.3 · 30 Nov 2026
+
+- **A session back from the sweep stops needing you once you go to it.** Opening it from the team
+  chip or the badge, or resuming it in a terminal, now clears it from *Needs you*. Before, only
+  typing into it did, so a parked session you had already looked at stayed *Back from sweep*.
+
 ## 0.6.2 · 30 Nov 2026
 
 - **Morning sweep: tidy the sessions left open overnight.** Off until you turn it on in Settings.
