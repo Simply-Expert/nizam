@@ -75,5 +75,28 @@ class StableLib(unittest.TestCase):
         self.assertEqual(L._stable_lib(missing), missing)
 
 
+class Running(unittest.TestCase):
+    def setUp(self):
+        self.pid = Path(tempfile.mkdtemp()) / "app.pid"
+        self.pid.write_text("1061")
+        self.patch = mock.patch.object(L, "PID_FILE", self.pid)
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+
+    def _ps(self, command):
+        return mock.patch.object(L.subprocess, "run", return_value=mock.Mock(stdout=command))
+
+    def test_a_stale_pid_reused_by_another_process_after_a_reboot_is_not_nizam(self):
+        with mock.patch.object(L, "pid_alive", lambda p: True), self._ps("/System/.../csnameddatad\n"):
+            self.assertFalse(L.app_running())
+
+    def test_the_app_bundle_process_counts_as_running(self):
+        with mock.patch.object(L, "pid_alive", lambda p: True), \
+             self._ps("/Users/x/.nizam/Nizam.app/Contents/MacOS/Nizam -m nizam app\n"):
+            self.assertTrue(L.app_running())
+
+
 if __name__ == "__main__":
     unittest.main()

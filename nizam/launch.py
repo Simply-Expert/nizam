@@ -141,7 +141,14 @@ def pid_alive(pid: int) -> bool:
 
 
 def app_running() -> bool:
-    return PID_FILE.exists() and pid_alive(int(PID_FILE.read_text() or 0))
+    if not PID_FILE.exists():
+        return False
+    pid = int(PID_FILE.read_text() or 0)
+    if not pid_alive(pid):
+        return False
+    # after a reboot the stale pid can belong to an unrelated process
+    out = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True).stdout
+    return "nizam" in out.lower()
 
 
 def request_quit() -> int:
