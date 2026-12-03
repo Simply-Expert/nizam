@@ -84,6 +84,11 @@ class Handler(BaseHTTPRequestHandler):
         """Asked by another Mac's Nizam through its SSH tunnel: sessions start in tmux for it to attach to."""
         return self.headers.get("X-Nizam-Peer") == "1"
 
+    def _from(self) -> str:
+        """The name the asking Mac goes by, or "" from one too old to say."""
+        name = self.headers.get("X-Nizam-From") or ""
+        return name if self._peer() and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,19}", name) else ""
+
     def _attach(self, s: dict | None, session_id: str, cwd: str, prefs: dict) -> dict:
         """How the other Mac reaches a session here: a tmux session to attach to, or the Claude app's link."""
         name = terminal.tmux_name(session_id)
@@ -102,13 +107,17 @@ class Handler(BaseHTTPRequestHandler):
         return {"ok": False, "error": "Couldn't start it in tmux on that Mac; is tmux installed there?"}
 
     def _other_mac(self, action: str, body: dict):
-        """What an agent on another Mac asks of one here: leave a request, wake it to talk, let it sleep."""
+        """What another Mac asks of this one: keep a request, hear how some ended, wake an agent, let it sleep."""
         from . import remote, requests
         try:
             if action == "deliver":
                 ev = requests.deliver(body)
                 self.board.invalidate()
                 return self._json({"ok": True, "to_root": ev["to_root"]})
+            if action == "outcomes":
+                requests.sync(self._from(), body.get("rows"))
+                self.board.invalidate()
+                return self._json({"ok": True})
             me = str(body.get("from") or "")
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", me):
                 return self._json({"error": "the request is malformed"}, 400)
@@ -138,6 +147,9 @@ class Handler(BaseHTTPRequestHandler):
             if self._peer():
                 from . import requests
                 snap = {**self.board.snapshot(), "handed": requests.handed()}
+                if mac := self._from():
+                    peers.saw(mac)
+                    snap["outbox"] = requests.outbox(mac)
             else:
                 snap = peers.merge(self.board.snapshot())
             t = triage.get()
@@ -358,7 +370,7 @@ class Handler(BaseHTTPRequestHandler):
             b.invalidate()
             return self._json({"ok": True})
 
-        if peer and parts[:2] == ["api", "requests"] and parts[2:] in (["deliver"], ["talk"], ["sleep"]):
+        if peer and parts[:2] == ["api", "requests"] and parts[2:] in (["deliver"], ["outcomes"], ["talk"], ["sleep"]):
             return self._other_mac(parts[2], body)
 
         if parts[:2] == ["api", "requests"] and len(parts) == 3:

@@ -20,6 +20,8 @@ import subprocess
 import sys
 import threading
 import time
+from functools import lru_cache
+
 from . import requests, terminal
 from .paths import NIZAM_DIR, STATE_FILE
 
@@ -28,6 +30,8 @@ POLL_SECS = 5
 STALE_SECS = 300           # past this the other Mac's cards leave the board
 TIMEOUT = 15
 KILL_GRACE = 2.0
+SEEN = "seen.json"
+SEEN_EVERY = 3600
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10",
             "-o", "ServerAliveCountMax=3"]
 FORWARDED = {("sessions",), ("start",), ("agents", "set"), ("agents", "wake"), ("agents", "sleep"),
@@ -152,6 +156,8 @@ class Peer:
     def _sync(self) -> None:
         try:
             requests.sync(self.name, self.board.get("handed") or [])
+            if told := requests.collect(self.board.get("outbox") or []):
+                self.request("POST", "/api/requests/outcomes", {"rows": told})
         except Exception as e:
             # Trouble with this Mac's own log is no reason to drop the other Mac.
             sys.stderr.write(f"peers: requests on {self.name} not synced: {e!r}\n")
@@ -161,7 +167,7 @@ class Peer:
         try:
             data = json.dumps(body or {}).encode("utf-8") if method == "POST" else None
             # The other Nizam only answers its own host name; X-Nizam-Peer has it start sessions in tmux.
-            headers = {"Host": f"127.0.0.1:{self.port}", "X-Nizam-Peer": "1"}
+            headers = {"Host": f"127.0.0.1:{self.port}", "X-Nizam-Peer": "1", "X-Nizam-From": my_name()}
             if data is not None:
                 headers["Content-Type"] = "application/json"
             conn.request(method, path, body=data, headers=headers)
@@ -198,16 +204,56 @@ def configure(prefs: dict) -> None:
                 _peers[name].start()
 
 
+@lru_cache(maxsize=1)
+def my_name() -> str:
+    """What agents on other Macs call this one: its name in macOS, as a short word."""
+    try:
+        out = subprocess.run(["scutil", "--get", "ComputerName"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        out = ""
+    out = re.sub(r"['’]", "", out.strip().lower())
+    return re.sub(r"[^a-z0-9]+", "-", out).strip("-")[:20].rstrip("-") or "mac"
+
+
+def listed() -> dict[str, dict]:
+    """The Macs under Other Macs in the settings, as the commands can read them."""
+    try:
+        rows = json.loads(STATE_FILE.read_text(encoding="utf-8"))["prefs"].get("peers") or []
+    except (OSError, ValueError, KeyError):
+        return {}
+    return {p["name"]: p for p in rows if p.get("name") and p.get("ssh")}
+
+
+def seen() -> dict[str, float]:
+    """The Macs whose Nizam shows this one, and about when each last looked."""
+    try:
+        d = json.loads((PEERS_DIR / SEEN).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in d.items() if isinstance(v, (int, float))} if isinstance(d, dict) else {}
+
+
+def saw(name: str, now: float | None = None) -> None:
+    now = now or time.time()
+    with _lock:
+        d = seen()
+        if now - d.get(name, 0) < SEEN_EVERY:
+            return
+        try:
+            PEERS_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = PEERS_DIR / f"{SEEN}.tmp"
+            tmp.write_text(json.dumps({**d, name: now}), encoding="utf-8")
+            os.replace(tmp, PEERS_DIR / SEEN)
+        except OSError as e:
+            sys.stderr.write(f"peers: could not note that {name} shows this Mac: {e}\n")
+
+
 def ask(name: str, parts: list[str], body: dict, timeout: float = TIMEOUT, retry: bool = False) -> dict:
     """Post to another Mac's Nizam through the tunnel the running Nizam keeps open.
 
     retry is for what is safe to do twice: an answer can be lost after the thing was done.
     """
-    try:
-        listed = json.loads(STATE_FILE.read_text(encoding="utf-8"))["prefs"].get("peers") or []
-    except (OSError, ValueError, KeyError):
-        listed = []
-    p = next((x for x in listed if x.get("name") == name), None)
+    p = listed().get(name)
     if not p:
         return {"error": f"no Mac named '{name}' is listed under Other Macs in Nizam's settings"}
     peer, path = Peer(name, p["ssh"], int(p.get("port") or 7331)), "/" + "/".join(parts)

@@ -176,7 +176,8 @@ class OtherMac(unittest.TestCase):
         os.environ.pop("NIZAM_ROUTINE", None)
         os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
         self.calls = []
-        for p in (mock.patch.object(peers, "ask", self.ask), self.on("macbook")):
+        for p in (mock.patch.object(peers, "ask", self.ask), mock.patch.object(peers, "listed", return_value={"mini": {}}),
+                  self.on("macbook")):
             p.start()
             self.addCleanup(p.stop)
 
@@ -279,6 +280,112 @@ class OtherMac(unittest.TestCase):
             with self.assertRaises(Q.Refused):
                 Q.deliver({"id": "0a1b2c3d", "from": "growth", "from_root": "/g", "to": "desk",
                            "to_root": str(self.desk), "body": "x"})
+
+
+class WayBack(unittest.TestCase):
+    """The mini cannot reach the laptop, which shows it and collects what its agents send."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.growth, self.desk = self.tmp / "growth", self.tmp / "desk"
+        for root in (self.growth, self.desk):
+            root.mkdir()
+            (root / "CLAUDE.md").write_text("x")
+        for mac in ("laptop", "mini"):
+            (self.tmp / mac).mkdir()
+        (self.tmp / "mini" / "links.md").write_text(
+            f"desk = {self.desk}\ngrowth = @laptop:{self.growth}\nlost = @nowhere:/x\ngone = @laptop:{self.tmp}/gone\n\n"
+            "desk -> growth, lost, gone\n")
+        env = mock.patch.dict(os.environ, clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("NIZAM_ROUTINE", None)
+        os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+        for p in (mock.patch.object(peers, "listed", return_value={}),
+                  mock.patch.object(peers, "seen", return_value={"laptop": 1.0}), self.on("mini")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    on = OtherMac.on
+
+    def poll(self):
+        """What one look by the laptop does."""
+        rows = Q.outbox("laptop")
+        with self.on("laptop"):
+            told = Q.collect(rows)
+        Q.sync("laptop", told)
+        return told
+
+    def test_it_is_collected_and_how_it_ended_comes_back(self):
+        ev = Q.send(self.desk, "growth", "Weekly findings\nnothing odd")
+        self.assertTrue(ev["pickup"])
+        self.assertEqual((Q.board_rows(time.time()), Q.outbox("other")), ([], []))
+        self.assertEqual((self.poll(), self.poll()), ([], []))
+        with self.on("laptop"):
+            row, = Q.board_rows(time.time())
+            self.assertEqual((row["agent"], row["from"], row["title"]), (str(self.growth), "desk", "Weekly findings"))
+            self.assertAlmostEqual(Q.index()[ev["id"]]["sent_at"], Q.index()[ev["id"]]["ts"])
+            Q.set_status(ev["id"], "started", by="user", session_id="s1")
+        self.poll()
+        self.assertEqual(Q.index()[ev["id"]]["status"], "started")
+        with self.on("laptop"):
+            Q.done(self.growth, ev["id"], "Send the chat ids too")
+        self.poll()
+        reply, = Q.board_rows(time.time())
+        self.assertEqual((reply["kind"], reply["agent"], reply["body"]), ("reply", str(self.desk), "Send the chat ids too"))
+        self.assertEqual((Q.outbox("laptop"), self.poll()), ([], []))
+        with self.on("laptop"):
+            self.assertEqual(Q.board_rows(time.time()), [])
+
+    def test_one_for_a_missing_agent_comes_back_undelivered(self):
+        ev = Q.send(self.desk, "gone", "x")
+        self.poll()
+        r = Q.index()[ev["id"]]
+        self.assertEqual(r["status"], "dismissed")
+        self.assertIn("Not delivered: there is no agent at", r["note"])
+
+    def test_a_mac_nobody_knows_is_refused(self):
+        with self.assertRaisesRegex(Q.Refused, "no Mac named 'nowhere'"):
+            Q.send(self.desk, "lost", "x")
+
+    def test_it_cannot_be_woken(self):
+        with self.assertRaisesRegex(Q.Refused, "leave it a request instead"):
+            Q.talk_peer(self.desk, "growth")
+
+    def test_one_asleep_for_long_expires_on_the_clock_it_was_sent_by(self):
+        ev = Q.send(self.desk, "growth", "x")
+        rows = Q.outbox("laptop")
+        with self.on("laptop"):
+            late = time.time() + Q.EXPIRE_AFTER + 1
+            self.assertEqual(Q.collect(rows, now=late), [])
+            self.assertEqual(Q.index(), {})
+            Q.collect(rows, now=time.time() + 86400)
+            self.assertAlmostEqual(Q.index()[ev["id"]]["sent_at"], ev_at(rows, ev["id"]))
+
+    def test_a_full_queue_waits_and_is_not_lost(self):
+        for i in range(Q.MAX_OPEN_PER_LINK):
+            Q.send(self.desk, "growth", f"n{i}")
+        self.poll()
+        rows = [{**Q.outbox("laptop")[0], "id": "0a1b2c3d"}]
+        with self.on("laptop"):
+            self.assertEqual(Q.collect(rows), [])
+            self.assertNotIn("0a1b2c3d", Q.index())
+            Q.done(self.growth, next(iter(Q.index())))
+            Q.collect(rows)
+            self.assertIn("0a1b2c3d", Q.index())
+
+    def test_junk_in_an_outbox_changes_nothing(self):
+        with self.on("laptop"):
+            self.assertEqual(Q.collect([None, 3, {}, {"id": "0a1b2c3d"}, {"id": [], "sent_at": 1}]), [])
+            self.assertEqual(Q.collect("junk"), [])
+            good = {"id": "0a1b2c3d", "from": "desk", "from_root": "/d", "to": "growth", "to_root": str(self.growth), "body": "x"}
+            for at in (float("nan"), float("inf"), float("-inf"), True, "1", None, 0):
+                self.assertEqual(Q.collect([{**good, "sent_at": at}]), [])
+            self.assertEqual(Q.index(), {})
+
+
+def ev_at(rows, rid):
+    return next(r["sent_at"] for r in rows if r["id"] == rid)
 
 
 if __name__ == "__main__":

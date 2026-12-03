@@ -178,8 +178,10 @@ def doctor() -> int:
         fine, lines = p.doctor()
         _say(lines)
         ok &= fine
-    from . import routines
+    from . import peers, routines
     issues = routines.audit()
+    print(f"this Mac's name to agents on your other Macs: {peers.my_name()}"
+          + (" (give it a name of its own in System Settings, General, About)" if peers.my_name() == "mac" else ""))
     print(f"routine schedules: {len(routines.installed())} installed, {len(issues)} out of step")
     for i in issues:
         print("  !", i)
@@ -323,7 +325,9 @@ def request_cmd(action: str, args: list[str]) -> int:
             body = sys.stdin.read() if args[1:] == ["-"] else " ".join(args[1:])
             ev = requests.send(here, args[0], body)
             print(f"queued as {ev['id']} for '{ev['to']}'. It is not delivered yet: the user decides "
-                  "whether and when that agent sees it. Tell the user you left it.")
+                  "whether and when that agent sees it. Tell the user you left it."
+                  + (f" It reaches {ev['to_root'].partition(':')[0][1:]} the next time that Mac is awake and looks here."
+                     if ev.get("pickup") else ""))
         elif action == "wake":
             if len(args) < 2:
                 print("usage: nizam request wake <peer> <what to talk about>  (use - to read it from stdin)", file=sys.stderr)

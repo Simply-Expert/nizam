@@ -231,7 +231,9 @@ legal -> finance
 An agent on another Mac is `<handle> = @<mac>:<folder>`: the Mac's short name in Nizam's Settings and the
 folder as it is there (`desk = @mini:~/work/desk`). `send`, `wake` and `sleep` then work as for any peer.
 Each Mac reads its own `links.md`, so the line goes on the Mac the sending agent lives on. When a
-Mac could not be reached, tell the user and do not resend: the request may still have arrived.
+Mac could not be reached, tell the user and do not resend: the request may still have arrived. To write
+to a Mac that shows this one but that this one cannot reach, use the name `nizam doctor` prints there; the
+request waits here until that Mac collects it, and `wake` is refused.
 
 A link is permission to send, nothing more: it gives no access to the other agent's files. A handle
 names a folder, so when an agent's folder moves, update its line.

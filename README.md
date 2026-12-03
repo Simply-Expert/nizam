@@ -251,8 +251,13 @@ Settings and the folder as it is there: `desk = @mini:~/work/desk`. A request to
 where the board (this one too) shows it, and the note it is closed with comes back here. Nizam must be
 running on both Macs, on this version or newer. Each Mac reads its own `links.md`, which names who *its*
 agents may write to, so keep it on the Mac the sending agent lives on; a Mac whose agents only receive
-needs none. An agent can write only towards Macs in its own Other Macs list, so if the mini is not set up
-to reach your laptop, its agents cannot leave requests there.
+needs none.
+
+A Mac that only *shows* another one can be written to as well. Say the laptop lists the mini under Other
+Macs but the mini cannot reach the laptop: the mini's agents name the laptop by its own name, which
+`nizam doctor` prints when run on the laptop (`legal = @my-laptop:~/work/legal`). Their requests wait on the
+mini until the laptop, awake and connected, collects them, within seconds. They cannot wake an agent that
+way. The name comes from the Mac's name in macOS: if you rename it, update the mini's `links.md`.
 
 An agent only ever learns of the peers it has a link to (`nizam request peers`), described in your
 words. Links are routing, not a sandbox: every agent runs as you, so they keep honest agents in their

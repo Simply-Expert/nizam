@@ -128,6 +128,38 @@ class Merge(unittest.TestCase):
         sync.assert_called_once_with("mini", [{"id": "x"}])
         self.assertEqual(self.peer.error, "")
 
+    def test_the_macs_that_look_are_remembered(self):
+        d = Path(tempfile.mkdtemp())
+        with mock.patch.object(peers, "PEERS_DIR", d):
+            (d / peers.SEEN).write_text('{"air": "x", "pro": 5}')
+            self.assertEqual(peers.seen(), {"pro": 5})
+            peers.saw("air", 100000.0)
+            peers.saw("air", 100200.0)
+            self.assertEqual(peers.seen(), {"pro": 5, "air": 100000.0})
+            (d / peers.SEEN).write_text("[")
+            self.assertEqual(peers.seen(), {})
+
+    def test_a_poll_collects_and_tells_the_outcome(self):
+        sent = []
+
+        def answer(method, path, body=None, **k):
+            sent.append((method, path, body))
+            self.peer.stop()
+            return {"outbox": [{"id": "x"}]}
+        with mock.patch.object(self.peer, "_tunnel_up", return_value=True), \
+                mock.patch.object(self.peer, "request", side_effect=answer), mock.patch.object(self.peer, "_end_tunnel"), \
+                mock.patch.object(requests, "collect", return_value=[{"id": "x", "status": "done"}]) as collect:
+            self.peer._loop()
+        collect.assert_called_once_with([{"id": "x"}])
+        self.assertEqual(sent[-1], ("POST", "/api/requests/outcomes", {"rows": [{"id": "x", "status": "done"}]}))
+
+    def test_this_macs_name_is_a_short_word(self):
+        for given, name in (("Studio\n", "studio"), ("Sam’s MacBook Pro 14-inch", "sams-macbook-pro-14"), ("ماك", "mac")):
+            peers.my_name.cache_clear()
+            self.addCleanup(peers.my_name.cache_clear)
+            with mock.patch.object(peers.subprocess, "run", return_value=mock.Mock(stdout=given)):
+                self.assertEqual(peers.my_name(), name)
+
     def test_ask_uses_the_listed_mac_and_tries_again_only_when_told(self):
         f = Path(tempfile.mkdtemp()) / "state.json"
         f.write_text(json.dumps({"prefs": {"peers": [{"name": "mini", "ssh": "me@mini.local"}]}}))
@@ -168,7 +200,8 @@ class Routes(unittest.TestCase):
             self.addCleanup(p.stop)
         self.session = {"id": SID, "live": False, "cwd": "/a/genius", "provider": "claude", "title": "t",
                         "remind_due": False, "bucket": "closed", "starred": False}
-        self.mini = self._serve(FakeBoard({"agents": [], "sessions": [self.session], "requests": []}))
+        self.mini = self._serve(FakeBoard({"agents": [], "sessions": [self.session], "requests": [],
+                                           "generated_at": time.time()}))
         self.here = self._serve(FakeBoard({"agents": [], "sessions": []}))
         self.peer = peers.Peer("mini", "me@mini.local", self.mini.server_address[1])
         self.peer.request = self._mini_request
@@ -232,10 +265,11 @@ class Routes(unittest.TestCase):
         self.assertEqual(r["tmux"], "nizam-11111111")
         resume.assert_not_called()
 
-    def peer_post(self, action, body, peer="1"):
+    def peer_post(self, action, body, peer="1", frm=""):
         conn = http.client.HTTPConnection("127.0.0.1", self.mini.server_address[1], timeout=5)
         conn.request("POST", f"/api/requests/{action}", json.dumps(body),
-                     {"Content-Type": "application/json", **({"X-Nizam-Peer": peer} if peer else {})})
+                     {"Content-Type": "application/json", **({"X-Nizam-Peer": peer} if peer else {}),
+                      **({"X-Nizam-From": frm} if frm else {})})
         r = conn.getresponse()
         return r.status, json.loads(r.read())
 
@@ -258,6 +292,27 @@ class Routes(unittest.TestCase):
         self.assertEqual([r["id"] for r in requests.open_for(desk)], ["0a1b2c3d"])
         requests.done(desk, "0a1b2c3d")
         self.assertEqual([(r["id"], r["status"]) for r in requests.handed()], [("0a1b2c3d", "done")])
+
+    def test_what_waits_for_the_asking_mac_is_on_its_poll_and_its_outcome_is_taken(self):
+        desk = self.agent_there()
+        for rid, to in (("0a1b2c3d", "@laptop:/g"), ("1a1b2c3d", "@air:/g")):
+            requests._append({"event": "sent", "id": rid, "from": "desk", "from_root": str(desk), "to": "g",
+                              "to_root": to, "body": "x"})
+        with mock.patch.object(peers, "PEERS_DIR", self.tmp / "peers"):
+            with mock.patch.object(server.home, "build", return_value={}), \
+                    mock.patch.object(peers, "merge", side_effect=lambda snap: snap):
+                self.assertEqual([r["id"] for r in self.board_for("laptop")["outbox"]], ["0a1b2c3d"])
+                self.assertNotIn("outbox", self.board_for("../x"))
+                self.assertNotIn("outbox", self.board_for("laptop", peer=False))
+            self.assertEqual(list(peers.seen()), ["laptop"])
+        rows = [{"id": "0a1b2c3d", "status": "done", "by": "agent"}, {"id": "1a1b2c3d", "status": "done", "by": "agent"}]
+        self.assertEqual(self.peer_post("outcomes", {"rows": rows}, frm="laptop")[0], 200)
+        self.assertEqual([r["status"] for r in requests.index().values()], ["done", "sent"])
+
+    def board_for(self, name, peer=True):
+        conn = http.client.HTTPConnection("127.0.0.1", self.mini.server_address[1], timeout=5)
+        conn.request("GET", "/api/board", headers={"X-Nizam-From": name, **({"X-Nizam-Peer": "1"} if peer else {})})
+        return json.loads(conn.getresponse().read())
 
     def test_an_agent_is_woken_to_talk_and_put_back_to_sleep(self):
         desk = self.agent_there()

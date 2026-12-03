@@ -6,11 +6,13 @@ in an append-only log, never in the receiving agent's folder.
 
 An agent on another Mac is "@<mac>:<folder>" in links.md, <mac> being its
 name in Settings. Its requests are also kept in that Mac's log, where they
-are read and closed; how they ended comes back with that Mac's board.
+are read and closed; how they ended comes back with that Mac's board. A Mac
+this one cannot reach, but which shows this one, collects its requests here.
 """
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import threading
@@ -43,6 +45,10 @@ _SENT_KEYS = ("from", "from_root", "to", "to_root", "body")
 
 
 class Refused(Exception):
+    pass
+
+
+class Full(Refused):
     pass
 
 
@@ -190,11 +196,23 @@ def _send(root: Path, to: str, body: str) -> dict:
         raise Refused(f"{len(waiting)} requests to '{to}' are still waiting; tell the user instead")
     ev = {"event": "sent", "id": uuid.uuid4().hex[:8], "from": me, "from_root": str(root),
           "from_session": session, "to": to, "to_root": str(peer.root), "body": body}
-    if peer.mac:
+    if peer.mac and not _reachable(peer):
+        ev.update(to_root=f"@{peer.mac}:{peer.root}", pickup=True)
+    elif peer.mac:
         there = _ask(peer, ["api", "requests", "deliver"], {k: ev[k] for k in (*_SENT_KEYS, "id")}, retry=True)
         ev["to_root"] = f"@{peer.mac}:{there.get('to_root') or peer.root}"
     _append(ev)
     return ev
+
+
+def _reachable(peer: Peer) -> bool:
+    """Whether this Mac has a way to peer's, as opposed to only being shown on its board."""
+    from . import peers
+    if peer.mac in peers.listed():
+        return True
+    if peer.mac not in peers.seen():
+        raise Refused(f"no Mac named '{peer.mac}' is under Other Macs in Nizam's settings, or shows this one; tell the user")
+    return False
 
 
 def _ask(peer: Peer, parts: list[str], body: dict, **how) -> dict:
@@ -207,7 +225,7 @@ def _ask(peer: Peer, parts: list[str], body: dict, **how) -> dict:
     return r
 
 
-def deliver(body: dict) -> dict:
+def deliver(body: dict, sent_at: float | None = None) -> dict:
     """Keep a request an agent on another Mac sent; the same id again changes nothing."""
     ev = {k: str(body.get(k) or "") for k in (*_SENT_KEYS, "id")}
     ev["body"], ev["from_root"] = clean(ev["body"]), clean(ev["from_root"])[:1000]
@@ -220,8 +238,8 @@ def deliver(body: dict) -> dict:
             waiting = [r for r in index().values() if r.get("remote") and r["from"] == ev["from"]
                        and r["to_root"] == ev["to_root"] and is_open(r)]
             if len(waiting) >= MAX_OPEN_PER_LINK:
-                raise Refused(f"{len(waiting)} requests to '{ev['to']}' are still waiting")
-            _append({"event": "sent", **ev, "remote": True})
+                raise Full(f"{len(waiting)} requests to '{ev['to']}' are still waiting")
+            _append({"event": "sent", **ev, "remote": True, **({} if sent_at is None else {"ts": sent_at})})
     return ev
 
 
@@ -255,6 +273,43 @@ def sync(mac: str, rows: list) -> None:
         set_status(r["id"], row["status"], by=str(row.get("by") or "user"), **({"note": note} if note else {}))
 
 
+def outbox(mac: str, now: float | None = None) -> list[dict]:
+    """Requests from here to agents on that Mac, for it to collect and say how they end."""
+    now = now or time.time()
+    pre = f"@{mac}:"
+    return [{**{k: r[k] for k in ("id", "from", "from_root", "to", "body", "sent_at", "status")},
+             "to_root": r["to_root"][len(pre):]}
+            for r in index().values() if r["to_root"].startswith(pre) and r["status"] in OPEN
+            and now - r["sent_at"] < 2 * EXPIRE_AFTER]
+
+
+def collect(rows: list, now: float | None = None) -> list[dict]:
+    """Keep what another Mac's outbox has for agents here; what to tell it of how the others stand."""
+    now = now or time.time()
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+            continue
+        sent_at = row.get("sent_at")
+        if type(sent_at) not in (int, float) or not math.isfinite(sent_at):
+            continue
+        r = index().get(row["id"])
+        if r:
+            if r.get("remote") and r["status"] != "sent" and r["status"] != row.get("status"):
+                out.append({"id": r["id"], "status": r["status"], "by": r.get("by"), "note": r.get("note")})
+            continue
+        sent_at = min(sent_at, now)
+        if now - sent_at >= EXPIRE_AFTER:
+            continue
+        try:
+            deliver(row, sent_at)
+        except Full:
+            continue
+        except Refused as e:
+            out.append({"id": row["id"], "status": "dismissed", "by": "mac", "note": f"Not delivered: {e}"})
+    return out
+
+
 def _peer(root: Path, to: str) -> tuple[str, Peer]:
     links = load_links()
     me = links.handle_of(root)
@@ -270,7 +325,10 @@ def talk_peer(cwd: Path, to: str) -> tuple[str, Peer]:
     """This agent's handle and the peer it may wake to talk with live."""
     if os.environ.get("NIZAM_ROUTINE"):
         raise Refused("a routine cannot wake another agent")
-    return _peer(find_agent_root(cwd.resolve()), to.strip().lower())
+    me, peer = _peer(find_agent_root(cwd.resolve()), to.strip().lower())
+    if peer.mac and not _reachable(peer):
+        raise Refused(f"'{peer.handle}' is on {peer.mac}, which this Mac cannot wake; leave it a request instead")
+    return me, peer
 
 
 def wake_remote(me: str, peer: Peer, topic: str) -> dict:
