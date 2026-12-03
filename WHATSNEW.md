@@ -2,6 +2,13 @@
 
 The newest release is at the top.
 
+## 0.6.5 · 3 Dec 2026
+
+- **Requests come back from a Mac that cannot reach this one.** If your laptop shows the mini but the
+  mini has no way to the laptop, the mini's agents can now write to the laptop's all the same: the
+  request waits on the mini until the laptop collects it, and how it ended goes back. In the
+  mini's `links.md`, use the name `nizam doctor` prints on the laptop. Both Macs need this version.
+
 ## 0.6.4 · 3 Dec 2026
 
 - **Requests reach agents on your other Macs.** Name one in `links.md` as `@<mac>:<folder>`, like
