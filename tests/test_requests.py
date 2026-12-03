@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nizam import requests as Q
+from nizam import peers, requests as Q
 
 
 class Requests(unittest.TestCase):
@@ -155,6 +155,130 @@ class Requests(unittest.TestCase):
         self.assertEqual(len(Q._FENCE.findall(prompt)), 1)
         self.assertNotIn("\x1b", prompt)
         self.assertIn('<talk from="finance">', prompt)
+
+
+class OtherMac(unittest.TestCase):
+    """The MacBook's links name an agent on the mini; each Mac keeps its own log."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.growth, self.desk = self.tmp / "growth", self.tmp / "desk"
+        for root in (self.growth, self.desk):
+            root.mkdir()
+            (root / "CLAUDE.md").write_text("x")
+        for mac in ("macbook", "mini"):
+            (self.tmp / mac).mkdir()
+        (self.tmp / "macbook" / "links.md").write_text(
+            f"growth = {self.growth}\ndesk = @mini:{self.desk} — answers customers\n\ngrowth -> desk: facts\n")
+        env = mock.patch.dict(os.environ, clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("NIZAM_ROUTINE", None)
+        os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+        self.calls = []
+        for p in (mock.patch.object(peers, "ask", self.ask), self.on("macbook")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def on(self, mac):
+        store = self.tmp / mac
+        return mock.patch.multiple(Q, REQUESTS_DIR=store, LINKS_FILE=store / "links.md",
+                                   LOG_FILE=store / "requests.jsonl", _cache=None)
+
+    def ask(self, mac, parts, body, **how):
+        self.calls.append((mac, parts))
+        with self.on(mac):
+            try:
+                return {"ok": True, "to_root": Q.deliver(body)["to_root"]}
+            except Q.Refused as e:
+                return {"error": str(e)}
+
+    def test_links_name_the_mac(self):
+        peer, = Q.load_links().peers("growth")
+        self.assertEqual((peer.mac, peer.root, peer.about, peer.note), ("mini", self.desk, "answers customers", "facts"))
+        self.assertIsNone(Q.load_links().handle_of(self.desk))
+
+    def test_a_request_waits_there_and_how_it_ended_comes_back(self):
+        ev = Q.send(self.growth, "desk", "New opening hours\nfrom Sunday")
+        self.assertEqual((self.calls, ev["to_root"]), ([("mini", ["api", "requests", "deliver"])], f"@mini:{self.desk}"))
+        self.assertEqual(Q.board_rows(time.time()), [])
+        self.assertEqual([r["id"] for r in Q.sent_by(self.growth)], [ev["id"]])
+        with self.on("mini"):
+            row, = Q.board_rows(time.time())
+            self.assertEqual((row["agent"], row["from"], row["title"]), (str(self.desk), "growth", "New opening hours"))
+            self.assertEqual(Q.handed(), [])
+            Q.done(self.desk, ev["id"], "Updated; one quote was sent before")
+            rows = Q.handed()
+            self.assertEqual(Q.board_rows(time.time()), [])
+        Q.sync("other", rows)
+        self.assertEqual(Q.index()[ev["id"]]["status"], "sent")
+        Q.sync("mini", rows)
+        reply, = Q.board_rows(time.time())
+        self.assertEqual((reply["kind"], reply["agent"], reply["body"]),
+                         ("reply", str(self.growth), "Updated; one quote was sent before"))
+        size = Q.LOG_FILE.stat().st_size
+        Q.sync("mini", rows)
+        self.assertEqual(Q.LOG_FILE.stat().st_size, size)
+
+    def test_junk_in_a_poll_changes_nothing(self):
+        ev = Q.send(self.growth, "desk", "x")
+        Q.sync("mini", [None, 3, {}, {"id": []}, {"id": ev["id"], "status": "sent"}, {"id": ev["id"], "status": ["done"]},
+                        {"id": "nope", "status": "done"}])
+        Q.sync("mini", {"id": ev["id"]})
+        self.assertEqual(Q.index()[ev["id"]]["status"], "sent")
+
+    def test_a_mac_never_closes_a_request_it_was_not_sent(self):
+        ev = Q.send(self.growth, "desk", "x")
+        with self.on("macbook"):
+            Q._append({"event": "sent", "id": "aaaaaaaa", "from": "growth", "from_root": str(self.growth), "to": "legal",
+                       "to_root": str(self.tmp / "legal"), "body": "y"})
+        Q.sync("mini", [{"id": "aaaaaaaa", "status": "done", "by": "agent"}])
+        self.assertEqual(Q.index()["aaaaaaaa"]["status"], "sent")
+        self.assertEqual(Q.index()[ev["id"]]["status"], "sent")
+
+    def test_refused_when_the_mac_is_out_of_reach_and_nothing_is_kept(self):
+        with mock.patch.object(peers, "ask", return_value={"error": "couldn't reach mini"}):
+            with self.assertRaisesRegex(Q.Refused, "couldn't reach mini"):
+                Q.send(self.growth, "desk", "x")
+        self.assertEqual(Q.sent_by(self.growth), [])
+
+    def test_delivering_the_same_one_twice_keeps_one(self):
+        body = {"id": "0a1b2c3d", "from": "growth", "from_root": "/g", "to": "desk", "to_root": str(self.desk), "body": "x"}
+        with self.on("mini"):
+            Q.deliver(body)
+            Q.deliver(body)
+            self.assertEqual(len(Q.open_for(self.desk)), 1)
+            for bad in ({"id": "../x"}, {"body": " "}, {"from": "a b"}, {"to_root": str(self.tmp / "gone")},
+                        {"to_root": str(self.tmp)}):
+                with self.subTest(bad), self.assertRaises(Q.Refused):
+                    Q.deliver({**body, "id": "ffffffff", **bad})
+
+    def test_a_same_named_agent_there_is_not_the_sender(self):
+        ev = Q.send(self.growth, "desk", "x")
+        with self.on("mini"):
+            self.assertEqual(Q.index()[ev["id"]]["from_root"], str(self.growth))
+            self.assertEqual(Q.sent_by(self.growth), [])
+
+    def test_an_older_nizam_there_says_so(self):
+        with mock.patch.object(peers, "ask", return_value={"error": "unknown request"}):
+            with self.assertRaisesRegex(Q.Refused, "too old"):
+                Q.send(self.growth, "desk", "x")
+
+    def test_a_bad_log_line_or_a_repeat_changes_nothing(self):
+        ev = Q.send(self.growth, "desk", "x")
+        Q.set_status(ev["id"], "done", by="agent")
+        Q._append(dict(ev))
+        with open(Q.LOG_FILE, "a") as f:
+            f.write('"abc"\n[1]\n{"id": 3, "event": "sent"}\n')
+        self.assertEqual({k: r["status"] for k, r in Q.index().items()}, {ev["id"]: "done"})
+
+    def test_the_cap_holds_there_too(self):
+        for i in range(Q.MAX_OPEN_PER_LINK):
+            Q.send(self.growth, "desk", f"n{i}")
+        with self.on("mini"):
+            with self.assertRaises(Q.Refused):
+                Q.deliver({"id": "0a1b2c3d", "from": "growth", "from_root": "/g", "to": "desk",
+                           "to_root": str(self.desk), "body": "x"})
 
 
 if __name__ == "__main__":

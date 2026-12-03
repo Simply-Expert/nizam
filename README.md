@@ -246,6 +246,14 @@ legal   = ~/work/legal — contracts, compliance
 finance -> legal: contract review only
 ```
 
+An agent on one of your other Macs is `@<mac>:<folder>`, with the Mac's short name from
+Settings and the folder as it is there: `desk = @mini:~/work/desk`. A request to it is kept on that Mac,
+where the board (this one too) shows it, and the note it is closed with comes back here. Nizam must be
+running on both Macs, on this version or newer. Each Mac reads its own `links.md`, which names who *its*
+agents may write to, so keep it on the Mac the sending agent lives on; a Mac whose agents only receive
+needs none. An agent can write only towards Macs in its own Other Macs list, so if the mini is not set up
+to reach your laptop, its agents cannot leave requests there.
+
 An agent only ever learns of the peers it has a link to (`nizam request peers`), described in your
 words. Links are routing, not a sandbox: every agent runs as you, so they keep honest agents in their
 lane and do nothing against a process that ignores them.

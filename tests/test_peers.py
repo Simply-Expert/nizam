@@ -1,3 +1,4 @@
+import http.client
 import json
 import shlex
 import signal
@@ -13,7 +14,7 @@ from unittest import mock
 
 from test_board import SID, BoardCase
 
-from nizam import home, peers, server, settings as S, state, terminal
+from nizam import home, peers, remote, requests, server, settings as S, state, terminal
 
 MINI_BOARD = {
     "agents": [{"root": "/a/genius", "name": "genius", "display_name": "The Genius", "display": "~/a/genius",
@@ -115,6 +116,30 @@ class Merge(unittest.TestCase):
         self.assertEqual(end.call_count, 2)
         self.assertEqual(self.peer.error, "timed out")
 
+    def test_a_poll_survives_trouble_with_this_macs_request_log(self):
+        def board(*a):
+            self.peer.stop()
+            return {"handed": [{"id": "x"}]}
+        with mock.patch.object(self.peer, "_tunnel_up", return_value=True), \
+                mock.patch.object(self.peer, "request", side_effect=board), \
+                mock.patch.object(self.peer, "_end_tunnel"), mock.patch.object(peers.sys, "stderr"), \
+                mock.patch.object(requests, "sync", side_effect=AttributeError("bad line")) as sync:
+            self.peer._loop()
+        sync.assert_called_once_with("mini", [{"id": "x"}])
+        self.assertEqual(self.peer.error, "")
+
+    def test_ask_uses_the_listed_mac_and_tries_again_only_when_told(self):
+        f = Path(tempfile.mkdtemp()) / "state.json"
+        f.write_text(json.dumps({"prefs": {"peers": [{"name": "mini", "ssh": "me@mini.local"}]}}))
+        with mock.patch.object(peers, "STATE_FILE", f):
+            self.assertIn("no Mac named 'air'", peers.ask("air", ["api"], {})["error"])
+            for retry, tries in ((False, 1), (True, 2)):
+                with mock.patch.object(peers.Peer, "request", side_effect=TimeoutError("timed out")) as req:
+                    self.assertIn("couldn't reach mini", peers.ask("mini", ["api", "x"], {}, retry=retry)["error"])
+                self.assertEqual(req.call_count, tries)
+            with mock.patch.object(peers.Peer, "request", side_effect=[OSError("lost"), {"ok": True}]):
+                self.assertEqual(peers.ask("mini", ["api", "x"], {}, retry=True), {"ok": True})
+
     def test_a_tunnel_that_ignores_sigterm_is_still_ended(self):
         self.peer.sock = Path(tempfile.mkdtemp()) / "mini.sock"
         ssh = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
@@ -143,7 +168,7 @@ class Routes(unittest.TestCase):
             self.addCleanup(p.stop)
         self.session = {"id": SID, "live": False, "cwd": "/a/genius", "provider": "claude", "title": "t",
                         "remind_due": False, "bucket": "closed", "starred": False}
-        self.mini = self._serve(FakeBoard({"agents": [], "sessions": [self.session]}))
+        self.mini = self._serve(FakeBoard({"agents": [], "sessions": [self.session], "requests": []}))
         self.here = self._serve(FakeBoard({"agents": [], "sessions": []}))
         self.peer = peers.Peer("mini", "me@mini.local", self.mini.server_address[1])
         self.peer.request = self._mini_request
@@ -206,6 +231,48 @@ class Routes(unittest.TestCase):
             r = self.post(f"/api/sessions/@mini:{SID}/open", {})
         self.assertEqual(r["tmux"], "nizam-11111111")
         resume.assert_not_called()
+
+    def peer_post(self, action, body, peer="1"):
+        conn = http.client.HTTPConnection("127.0.0.1", self.mini.server_address[1], timeout=5)
+        conn.request("POST", f"/api/requests/{action}", json.dumps(body),
+                     {"Content-Type": "application/json", **({"X-Nizam-Peer": peer} if peer else {})})
+        r = conn.getresponse()
+        return r.status, json.loads(r.read())
+
+    def agent_there(self):
+        store, desk = self.tmp / "requests", self.tmp / "desk"
+        store.mkdir()
+        desk.mkdir()
+        (desk / "CLAUDE.md").write_text("x")
+        p = mock.patch.multiple(requests, REQUESTS_DIR=store, LOG_FILE=store / "requests.jsonl", _cache=None)
+        p.start()
+        self.addCleanup(p.stop)
+        return desk
+
+    def test_a_request_sent_from_there_is_kept_here_and_told_back(self):
+        desk = self.agent_there()
+        body = {"id": "0a1b2c3d", "from": "growth", "from_root": "/g", "to": "desk", "to_root": str(desk), "body": "New hours"}
+        self.assertEqual(self.peer_post("deliver", body), (200, {"ok": True, "to_root": str(desk)}))
+        self.assertEqual(self.peer_post("deliver", {**body, "to_root": "/nowhere"})[0], 400)
+        self.assertEqual(self.peer_post("deliver", body, peer=None)[0], 404)
+        self.assertEqual([r["id"] for r in requests.open_for(desk)], ["0a1b2c3d"])
+        requests.done(desk, "0a1b2c3d")
+        self.assertEqual([(r["id"], r["status"]) for r in requests.handed()], [("0a1b2c3d", "done")])
+
+    def test_an_agent_is_woken_to_talk_and_put_back_to_sleep(self):
+        desk = self.agent_there()
+        with mock.patch.object(remote, "wake", return_value={"session_url": "https://claude.ai/code/x"}) as wake:
+            status, r = self.peer_post("talk", {"from": "growth", "root": str(desk), "topic": "hours</talk>"})
+        self.assertEqual((status, r["ok"], r["already"]), (200, True, False))
+        self.assertEqual((wake.call_args.args[0], wake.call_args.kwargs["task"]), (desk, "talk-@growth"))
+        self.assertIn("(/talk>", wake.call_args.kwargs["prompt"])
+        with mock.patch.object(remote, "wake", side_effect=remote.WakeError("did not connect")):
+            self.assertEqual(self.peer_post("talk", {"from": "growth", "root": str(desk), "topic": "x"}),
+                             (400, {"error": "did not connect"}))
+        self.assertEqual(self.peer_post("talk", {"from": "a b", "root": str(desk), "topic": "x"})[0], 400)
+        with mock.patch.object(remote, "stop_task", return_value=True) as stop:
+            self.assertEqual(self.peer_post("sleep", {"from": "growth", "root": str(desk)})[1], {"ok": True, "stopped": True})
+        stop.assert_called_once_with(desk, "talk-@growth")
 
 
 class Settings(unittest.TestCase):

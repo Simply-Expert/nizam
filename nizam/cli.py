@@ -314,7 +314,8 @@ def request_cmd(action: str, args: list[str]) -> int:
             if not peers:
                 print("this agent has no peers; hand the matter to the user instead")
             for p in peers:
-                print(f"{p.handle:<16} {p.about}" + (f"  [send only: {p.note}]" if p.note else ""))
+                print(f"{p.handle:<16} {p.about}" + (f"  (on {p.mac})" if p.mac else "")
+                      + (f"  [send only: {p.note}]" if p.note else ""))
         elif action == "send":
             if len(args) < 2:
                 print("usage: nizam request send <peer> <what>  (use - to read the text from stdin)", file=sys.stderr)
@@ -333,24 +334,31 @@ def request_cmd(action: str, args: list[str]) -> int:
             if not body:
                 raise requests.Refused("say what you want to talk about")
             try:
-                rec = remote.wake(peer.root, _agent_name(peer.root),
-                                  telegram.load_config().get("permission_mode", telegram.DEFAULT_PERMISSION_MODE),
-                                  task=f"talk-{me}", prompt=requests.talk_prompt(me, body), title=f"talk with {me}")
+                if peer.mac:
+                    rec = requests.wake_remote(me, peer, body)
+                else:
+                    rec = remote.wake(peer.root, _agent_name(peer.root),
+                                      telegram.load_config().get("permission_mode", telegram.DEFAULT_PERMISSION_MODE),
+                                      task=f"talk-{me}", prompt=requests.talk_prompt(me, body), title=f"talk with {me}")
             except remote.WakeError as e:
                 print(f"could not wake '{peer.handle}': {e}", file=sys.stderr)
                 return 1
             print(f"'{peer.handle}' " + ("was already awake for a talk with this agent; it did not get this topic, "
                                          "so start your message with it." if rec.get("already") else
                                          "is awake and expects a message from you."))
-            print(f"In ListAgents it is the newest session named after its folder ({peer.root.name.lower()}-…). "
-                  f"Talk to it with SendMessage. When you are done: nizam request sleep {peer.handle}")
+            if peer.mac:
+                where = (f"It runs on {peer.mac}. ListAgents shows it among the Remote Control sessions, titled "
+                         f"'talk with {me}', while this session has Remote Control on.")
+            else:
+                where = f"In ListAgents it is the newest session named after its folder ({peer.root.name.lower()}-…)."
+            print(f"{where} Talk to it with SendMessage. When you are done: nizam request sleep {peer.handle}")
         elif action == "sleep":
             if not args:
                 print("usage: nizam request sleep <peer>", file=sys.stderr)
                 return 2
             from . import remote
             me, peer = requests.talk_peer(here, args[0])
-            stopped = remote.stop_task(peer.root, f"talk-{me}")
+            stopped = requests.sleep_remote(me, peer) if peer.mac else remote.stop_task(peer.root, f"talk-{me}")
             print(f"'{peer.handle}' is back asleep" if stopped else f"no talk with '{peer.handle}' was running")
         elif action == "list":
             waiting = requests.open_for(root)

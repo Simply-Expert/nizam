@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import re
 import subprocess
 import sys
 import threading
@@ -100,6 +101,30 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": True, "tmux": name}
         return {"ok": False, "error": "Couldn't start it in tmux on that Mac; is tmux installed there?"}
 
+    def _other_mac(self, action: str, body: dict):
+        """What an agent on another Mac asks of one here: leave a request, wake it to talk, let it sleep."""
+        from . import remote, requests
+        try:
+            if action == "deliver":
+                ev = requests.deliver(body)
+                self.board.invalidate()
+                return self._json({"ok": True, "to_root": ev["to_root"]})
+            me = str(body.get("from") or "")
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", me):
+                return self._json({"error": "the request is malformed"}, 400)
+            root = requests.remote_root(str(body.get("root") or ""))
+            if action == "sleep":
+                return self._json({"ok": True, "stopped": remote.stop_task(root, f"talk-@{me}")})
+            topic = requests.clean(str(body.get("topic") or ""))
+            if not topic:
+                return self._json({"error": "the topic is empty"}, 400)
+            name = next((a["display_name"] for a in self.board.snapshot()["agents"] if a["root"] == str(root)), root.name)
+            rec = remote.wake(root, name, telegram.start_mode(), task=f"talk-@{me}",
+                              prompt=requests.talk_prompt(me, topic), title=f"talk with {me}")
+            return self._json({"ok": True, "already": bool(rec.get("already")), "session_url": rec.get("session_url")})
+        except (requests.Refused, remote.WakeError) as e:
+            return self._json({"error": str(e)}, 400)
+
     def _session(self, sid: str) -> dict | None:
         return next((s for s in self.board.snapshot()["sessions"] if s["id"] == sid), None)
 
@@ -110,7 +135,11 @@ class Handler(BaseHTTPRequestHandler):
         if u.path in ("/", "/index.html"):
             return self._file(UI_DIR / "index.html")
         if u.path == "/api/board":
-            snap = self.board.snapshot() if self._peer() else peers.merge(self.board.snapshot())
+            if self._peer():
+                from . import requests
+                snap = {**self.board.snapshot(), "handed": requests.handed()}
+            else:
+                snap = peers.merge(self.board.snapshot())
             t = triage.get()
             view = t.view(snap) if t else {"enabled": False}
             now = snap["generated_at"]
@@ -328,6 +357,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "unknown action"}, 400)
             b.invalidate()
             return self._json({"ok": True})
+
+        if peer and parts[:2] == ["api", "requests"] and parts[2:] in (["deliver"], ["talk"], ["sleep"]):
+            return self._other_mac(parts[2], body)
 
         if parts[:2] == ["api", "requests"] and len(parts) == 3:
             from . import requests

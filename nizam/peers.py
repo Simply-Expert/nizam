@@ -17,10 +17,11 @@ import shlex
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
-from . import terminal
-from .paths import NIZAM_DIR
+from . import requests, terminal
+from .paths import NIZAM_DIR, STATE_FILE
 
 PEERS_DIR = NIZAM_DIR / "peers"
 POLL_SECS = 5
@@ -64,8 +65,8 @@ def _kill(pid: int, proc: subprocess.Popen | None = None) -> None:
 
 
 class _UnixConnection(http.client.HTTPConnection):
-    def __init__(self, path: str, port: int) -> None:
-        super().__init__("127.0.0.1", port, timeout=TIMEOUT)
+    def __init__(self, path: str, port: int, timeout: float = TIMEOUT) -> None:
+        super().__init__("127.0.0.1", port, timeout=timeout)
         self.sock_path = path
 
     def connect(self) -> None:
@@ -137,6 +138,7 @@ class Peer:
                     raise OSError(self.error or "Could not reach it over SSH")
                 self.board = self.request("GET", "/api/board")
                 self.fetched, self.error, backoff = time.time(), "", POLL_SECS
+                self._sync()
             except (OSError, ValueError, http.client.HTTPException) as e:
                 self.error = str(e) or type(e).__name__
                 backoff = min(backoff * 2, 60)
@@ -147,8 +149,15 @@ class Peer:
             self.poke.clear()
         self._end_tunnel()
 
-    def request(self, method: str, path: str, body: dict | None = None) -> dict:
-        conn = _UnixConnection(str(self.sock), self.port)
+    def _sync(self) -> None:
+        try:
+            requests.sync(self.name, self.board.get("handed") or [])
+        except Exception as e:
+            # Trouble with this Mac's own log is no reason to drop the other Mac.
+            sys.stderr.write(f"peers: requests on {self.name} not synced: {e!r}\n")
+
+    def request(self, method: str, path: str, body: dict | None = None, timeout: float = TIMEOUT) -> dict:
+        conn = _UnixConnection(str(self.sock), self.port, timeout)
         try:
             data = json.dumps(body or {}).encode("utf-8") if method == "POST" else None
             # The other Nizam only answers its own host name; X-Nizam-Peer has it start sessions in tmux.
@@ -187,6 +196,28 @@ def configure(prefs: dict) -> None:
             if name not in _peers:
                 _peers[name] = Peer(name, w["ssh"], int(w.get("port") or 7331))
                 _peers[name].start()
+
+
+def ask(name: str, parts: list[str], body: dict, timeout: float = TIMEOUT, retry: bool = False) -> dict:
+    """Post to another Mac's Nizam through the tunnel the running Nizam keeps open.
+
+    retry is for what is safe to do twice: an answer can be lost after the thing was done.
+    """
+    try:
+        listed = json.loads(STATE_FILE.read_text(encoding="utf-8"))["prefs"].get("peers") or []
+    except (OSError, ValueError, KeyError):
+        listed = []
+    p = next((x for x in listed if x.get("name") == name), None)
+    if not p:
+        return {"error": f"no Mac named '{name}' is listed under Other Macs in Nizam's settings"}
+    peer, path = Peer(name, p["ssh"], int(p.get("port") or 7331)), "/" + "/".join(parts)
+    err: Exception | None = None
+    for _ in range(2 if retry else 1):
+        try:
+            return peer.request("POST", path, body, timeout)
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            err = e
+    return {"error": f"couldn't reach {name} (Nizam must be running on both Macs): {str(err) or type(err).__name__}"}
 
 
 def stop_all() -> None:

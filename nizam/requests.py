@@ -3,19 +3,24 @@
 links.md names the agents and the directed links between them. It is
 routing, not a sandbox: every agent runs as the same user. Requests live
 in an append-only log, never in the receiving agent's folder.
+
+An agent on another Mac is "@<mac>:<folder>" in links.md, <mac> being its
+name in Settings. Its requests are also kept in that Mac's log, where they
+are read and closed; how they ended comes back with that Mac's board.
 """
 from __future__ import annotations
 
 import json
 import os
 import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import providers
-from .agents import find_agent_root
+from .agents import find_agent_root, is_agent_dir
 from .paths import NIZAM_DIR
 
 REQUESTS_DIR = NIZAM_DIR / "requests"
@@ -28,9 +33,12 @@ OPEN = ("sent", "started")
 
 _HANDLE = r"[A-Za-z0-9][A-Za-z0-9_-]*"
 _AGENT = re.compile(rf"^({_HANDLE})\s*=\s*(.+?)(?:\s+—\s+(.*))?$")
+_ON_MAC = re.compile(r"^@([a-z0-9][a-z0-9-]*):(.+)$", re.I)
+_RID = re.compile(r"[0-9a-f]{8}")
 _LINK = re.compile(rf"^({_HANDLE})\s*->\s*(.+)$")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 _FENCE = re.compile(r"<\s*/\s*(request|reply|talk)", re.I)
+_delivering = threading.Lock()
 _SENT_KEYS = ("from", "from_root", "to", "to_root", "body")
 
 
@@ -44,6 +52,7 @@ class Peer:
     root: Path
     about: str
     note: str = ""
+    mac: str = ""        # the other Mac it lives on; root is then a path there, unresolved
 
 
 @dataclass
@@ -52,14 +61,14 @@ class Links:
     links: dict[str, dict[str, str]]      # from handle -> {to handle: note}
 
     def handle_of(self, root: Path) -> str | None:
-        return next((h for h, p in self.agents.items() if p.root == root), None)
+        return next((h for h, p in self.agents.items() if not p.mac and p.root == root), None)
 
     def peers(self, handle: str | None) -> list[Peer]:
         out = []
         for to, note in self.links.get(handle or "", {}).items():
             p = self.agents.get(to)
             if p:
-                out.append(Peer(p.handle, p.root, p.about, note))
+                out.append(Peer(p.handle, p.root, p.about, note, p.mac))
         return out
 
 
@@ -84,8 +93,10 @@ def load_links() -> Links:
             continue
         m = _AGENT.match(line)
         if m:
-            h = m.group(1).lower()
-            agents[h] = Peer(h, Path(m.group(2).strip()).expanduser().resolve(), (m.group(3) or "").strip())
+            h, where = m.group(1).lower(), m.group(2).strip()
+            on = _ON_MAC.match(where)
+            root = Path(on.group(2).strip()) if on else Path(where).expanduser().resolve()
+            agents[h] = Peer(h, root, (m.group(3) or "").strip(), mac=on.group(1).lower() if on else "")
     return Links(agents, links)
 
 
@@ -115,11 +126,11 @@ def index() -> dict[str, dict]:
                 ev = json.loads(line)
             except ValueError:
                 continue
-            rid = ev.get("id")
-            if not rid:
+            rid = ev.get("id") if isinstance(ev, dict) else None
+            if not isinstance(rid, str) or not rid:
                 continue
             if ev.get("event") == "sent":
-                if all(isinstance(ev.get(k), str) for k in _SENT_KEYS):
+                if rid not in out and all(isinstance(ev.get(k), str) for k in _SENT_KEYS):
                     out[rid] = {**ev, "status": "sent", "sent_at": ev.get("ts") or 0, "sessions": []}
             elif rid in out and ev.get("event") == "status":
                 out[rid].update({k: v for k, v in ev.items() if k in ("status", "by", "session_id")})
@@ -148,7 +159,7 @@ def open_for(root: Path) -> list[dict]:
 
 
 def sent_by(root: Path, limit: int = 10) -> list[dict]:
-    return [r for r in index().values() if r["from_root"] == str(root)][-limit:]
+    return [r for r in index().values() if r["from_root"] == str(root) and not r.get("remote")][-limit:]
 
 
 def clean(body: str) -> str:
@@ -174,13 +185,74 @@ def _send(root: Path, to: str, body: str) -> dict:
     idx = index()
     if session and any(session in r["sessions"] for r in idx.values()):
         raise Refused("this session was started from a request, so it cannot send one; tell the user instead")
-    waiting = [r for r in idx.values() if r["from"] == me and r["to"] == to and is_open(r)]
+    waiting = [r for r in idx.values() if r["from"] == me and r["to"] == to and not r.get("remote") and is_open(r)]
     if len(waiting) >= MAX_OPEN_PER_LINK:
         raise Refused(f"{len(waiting)} requests to '{to}' are still waiting; tell the user instead")
     ev = {"event": "sent", "id": uuid.uuid4().hex[:8], "from": me, "from_root": str(root),
           "from_session": session, "to": to, "to_root": str(peer.root), "body": body}
+    if peer.mac:
+        there = _ask(peer, ["api", "requests", "deliver"], {k: ev[k] for k in (*_SENT_KEYS, "id")}, retry=True)
+        ev["to_root"] = f"@{peer.mac}:{there.get('to_root') or peer.root}"
     _append(ev)
     return ev
+
+
+def _ask(peer: Peer, parts: list[str], body: dict, **how) -> dict:
+    from . import peers
+    r = peers.ask(peer.mac, parts, body, **how)
+    if r.get("error") in ("unknown request", "unknown action", "not found"):
+        raise Refused(f"Nizam on {peer.mac} is too old for this; tell the user to update it there")
+    if r.get("error") or not r.get("ok"):
+        raise Refused(str(r.get("error") or f"{peer.mac} gave no answer") + "; tell the user")
+    return r
+
+
+def deliver(body: dict) -> dict:
+    """Keep a request an agent on another Mac sent; the same id again changes nothing."""
+    ev = {k: str(body.get(k) or "") for k in (*_SENT_KEYS, "id")}
+    ev["body"], ev["from_root"] = clean(ev["body"]), clean(ev["from_root"])[:1000]
+    if not (_RID.fullmatch(ev["id"]) and ev["body"] and ev["from_root"]
+            and re.fullmatch(_HANDLE, ev["from"]) and re.fullmatch(_HANDLE, ev["to"])):
+        raise Refused("the request is malformed")
+    ev["to_root"] = str(remote_root(ev["to_root"]))
+    with _delivering:
+        if ev["id"] not in index():
+            waiting = [r for r in index().values() if r.get("remote") and r["from"] == ev["from"]
+                       and r["to_root"] == ev["to_root"] and is_open(r)]
+            if len(waiting) >= MAX_OPEN_PER_LINK:
+                raise Refused(f"{len(waiting)} requests to '{ev['to']}' are still waiting")
+            _append({"event": "sent", **ev, "remote": True})
+    return ev
+
+
+def remote_root(folder: str) -> Path:
+    """A folder another Mac named, as the agent it is here."""
+    root = Path(folder).expanduser().resolve()
+    if not is_agent_dir(root):
+        raise Refused(f"there is no agent at {folder} on that Mac")
+    return root
+
+
+def handed(now: float | None = None) -> list[dict]:
+    """How the requests other Macs sent here stand, for their Nizams to keep up with."""
+    now = now or time.time()
+    return [{"id": r["id"], "status": r["status"], "by": r.get("by"), "note": r.get("note")}
+            for r in index().values() if r.get("remote") and r["status"] != "sent"
+            and now - max(r["sent_at"], r.get("noted_at") or 0) < 2 * EXPIRE_AFTER]
+
+
+def sync(mac: str, rows: list) -> None:
+    """Bring requests sent to agents on that Mac up to how they stand there."""
+    idx = index()
+    for row in rows if isinstance(rows, list) else []:
+        r = idx.get(row.get("id")) if isinstance(row, dict) and isinstance(row.get("id"), str) else None
+        if not r or not r["to_root"].startswith(f"@{mac}:") or row.get("status") not in ("started", "done", "dismissed"):
+            continue
+        # Never reopened there, so a row behind this log is an old poll.
+        if r["status"] == row["status"] or r["status"] not in OPEN:
+            continue
+        note = clean(row["note"]) if isinstance(row.get("note"), str) else ""
+        set_status(r["id"], row["status"], by=str(row.get("by") or "user"), **({"note": note} if note else {}))
 
 
 def _peer(root: Path, to: str) -> tuple[str, Peer]:
@@ -189,7 +261,7 @@ def _peer(root: Path, to: str) -> tuple[str, Peer]:
     peer = next((p for p in links.peers(me) if p.handle == to), None)
     if not me or not peer:
         raise Refused(f"no peer named '{to}'; `nizam request peers` lists who this agent can write to")
-    if not peer.root.is_dir():
+    if not peer.mac and not peer.root.is_dir():
         raise Refused(f"the folder for '{to}' is missing; tell the user")
     return me, peer
 
@@ -199,6 +271,14 @@ def talk_peer(cwd: Path, to: str) -> tuple[str, Peer]:
     if os.environ.get("NIZAM_ROUTINE"):
         raise Refused("a routine cannot wake another agent")
     return _peer(find_agent_root(cwd.resolve()), to.strip().lower())
+
+
+def wake_remote(me: str, peer: Peer, topic: str) -> dict:
+    return _ask(peer, ["api", "requests", "talk"], {"from": me, "root": str(peer.root), "topic": topic}, timeout=90)
+
+
+def sleep_remote(me: str, peer: Peer) -> bool:
+    return bool(_ask(peer, ["api", "requests", "sleep"], {"from": me, "root": str(peer.root)}, timeout=30).get("stopped"))
 
 
 def talk_prompt(me: str, body: str) -> str:
@@ -266,14 +346,14 @@ def ago(secs: float) -> str:
 def board_rows(now: float) -> list[dict]:
     rows = []
     for r in index().values():
-        if has_reply(r, now):
+        if has_reply(r, now) and not r.get("remote"):
             age = now - r["noted_at"]
             rows.append({"id": "q:" + r["id"] + ":reply", "rid": r["id"], "kind": "reply", "agent": r["from_root"],
                          "cwd": r["from_root"], "from": r["to"], "from_session": r.get("from_session"),
                          "title": (r["note"].splitlines() or [""])[0][:120], "body": r["note"],
                          "asked": r["body"], "status": r["status"], "session_id": r.get("session_id"),
                          "ago": ago(age), "age": "fresh"})
-        if not is_open(r, now):
+        if not is_open(r, now) or _ON_MAC.match(r["to_root"]):
             continue
         age = now - r["sent_at"]
         lines = r["body"].splitlines() or [""]

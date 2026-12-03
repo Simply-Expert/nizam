@@ -66,7 +66,7 @@ def display_path(p: Path) -> str:
     return "~" + s[len(h):] if s.startswith(h) else s
 
 
-def _is_agent_dir(p: Path) -> bool:
+def is_agent_dir(p: Path) -> bool:
     if any((p / m).is_file() for m in AGENT_MARKERS):
         return True
     return any(pr.marks_agent(p) for pr in providers.active())
@@ -80,7 +80,7 @@ def find_agent_root(cwd: Path) -> Path:
     for p in (cwd, *cwd.parents):
         if p == HOME or p == p.parent:
             break
-        if _is_agent_dir(p):
+        if is_agent_dir(p):
             return p
     return cwd
 
