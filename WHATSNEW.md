@@ -2,6 +2,13 @@
 
 The newest release is at the top.
 
+## 0.6.4 · 3 Dec 2026
+
+- **Requests reach agents on your other Macs.** Name one in `links.md` as `@<mac>:<folder>`, like
+  `desk = @mini:~/work/desk`, and `nizam request send`, `wake` and `sleep` work as for any peer. The
+  request waits on that Mac, both boards show it, and the note it is closed with comes back to the
+  Mac that asked. Both Macs need this version.
+
 ## 0.6.3 · 30 Nov 2026
 
 - **A session back from the sweep stops needing you once you go to it.** Opening it from the team
