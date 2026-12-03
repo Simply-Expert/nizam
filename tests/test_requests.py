@@ -344,6 +344,14 @@ class WayBack(unittest.TestCase):
         self.assertEqual(r["status"], "dismissed")
         self.assertIn("Not delivered: there is no agent at", r["note"])
 
+    def test_an_agent_without_a_marker_counts_when_this_macs_links_name_it(self):
+        (self.growth / "CLAUDE.md").unlink()
+        (self.tmp / "laptop" / "links.md").write_text(f"growth = {self.growth}\n")
+        ev = Q.send(self.desk, "growth", "x")
+        self.assertEqual(self.poll(), [])
+        with self.on("laptop"):
+            self.assertEqual([r["id"] for r in Q.open_for(self.growth)], [ev["id"]])
+
     def test_a_mac_nobody_knows_is_refused(self):
         with self.assertRaisesRegex(Q.Refused, "no Mac named 'nowhere'"):
             Q.send(self.desk, "lost", "x")

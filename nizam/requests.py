@@ -246,7 +246,8 @@ def deliver(body: dict, sent_at: float | None = None) -> dict:
 def remote_root(folder: str) -> Path:
     """A folder another Mac named, as the agent it is here."""
     root = Path(folder).expanduser().resolve()
-    if not is_agent_dir(root):
+    named = any(p.root == root and not p.mac for p in load_links().agents.values())
+    if not root.is_dir() or not (is_agent_dir(root) or named):
         raise Refused(f"there is no agent at {folder} on that Mac")
     return root
 
