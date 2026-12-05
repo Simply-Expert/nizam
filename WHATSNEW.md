@@ -2,6 +2,19 @@
 
 The newest release is at the top.
 
+## 0.6.6 · 5 Dec 2026
+
+- **Group your agents.** `nizam group set Work growth desk` puts agents in a group; `nizam group`
+  lists them, and `order`, `rename`, `remove` and `rest` tidy them up. Agents in no group land in
+  *Other*, or in the group you mark with `rest`. The team chip starts with a tab per group, each
+  with a badge for its most pressing state, and shows only the picked group's agents; click a tab
+  to switch, hover it to see its agents. The board's sidebar puts each group under its own title,
+  and dragging an agent onto another moves it into that one's group.
+- **A monitor that timed out no longer keeps a session "Waiting on 1 monitor".** A Monitor that
+  hits its time limit ends without a status, so Nizam kept counting it as running.
+- **Requests from another Mac reach an agent `links.md` names** even when its folder has no
+  `CLAUDE.md`. Before, they came back *Not delivered: there is no agent at …*.
+
 ## 0.6.5 · 3 Dec 2026
 
 - **Requests come back from a Mac that cannot reach this one.** If your laptop shows the mini but the
