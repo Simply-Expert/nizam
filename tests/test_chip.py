@@ -26,9 +26,10 @@ def routine(rid, root, failing=False, attention=None, status="failed"):
     return {"id": "r:" + rid, "agent": root, "name": rid, "failing": failing, "attention": attention, "status": status}
 
 
-def snap(agents, sessions=(), followups=(), routines=(), order=()):
+def snap(agents, sessions=(), followups=(), routines=(), order=(), groups=(), group=None):
     return {"agents": list(agents), "sessions": list(sessions), "followups": list(followups),
-            "routines": list(routines), "agent_order": list(order)}
+            "routines": list(routines), "agent_order": list(order), "groups": list(groups),
+            "prefs": {"chip_group": group} if group else {}}
 
 
 class Agents(unittest.TestCase):
@@ -107,6 +108,61 @@ class IdleDrawer(unittest.TestCase):
                          [("/b", "b", "No recent sessions"), ("/a", "Chatla App", "Your turn · 3d · 1 due")])
 
 
+class Groups(unittest.TestCase):
+    GROUPS = [{"name": "Noory", "agents": ["/n1", "/n2"]}, {"name": "Entaliq", "agents": ["/e1", "/e2"]}]
+
+    def board(self, group=None):
+        return snap([agent(r) for r in ("/n1", "/n2", "/e1", "/e2", "/x")],
+                    [session("1", "/n1", "working"), session("2", "/n2", "inbox", at=NOW - 3 * DAY),
+                     session("3", "/e1", "needs", "Permission", "4m"), session("4", "/e2", "inbox", at=NOW - 3 * DAY),
+                     session("5", "/x", "working")],
+                    [followup("f", "/e2", "late")], order=["/n1", "/n2", "/e1", "/e2", "/x"],
+                    groups=self.GROUPS, group=group)
+
+    TABS = [chip.GROUP + n for n in ("Noory", "Entaliq", "Other")]
+
+    def test_every_group_is_a_tab_and_only_the_one_you_picked_shows_its_agents(self):
+        got = chip.agents(self.board(), NOW)
+        self.assertEqual([a["root"] for a in got], self.TABS + ["/n1", chip.DRAWER])
+        self.assertEqual([a["active"] for a in got[:3]], [True, False, False])
+        self.assertEqual([m["root"] for m in got[-1]["members"]], ["/n2"])
+        got = chip.agents(self.board("Entaliq"), NOW)
+        self.assertEqual([a["root"] for a in got], self.TABS + ["/e1", chip.DRAWER])
+        self.assertEqual([a["active"] for a in got[:3]], [False, True, False])
+
+    def test_a_tab_says_what_is_most_pressing_in_its_group(self):
+        got = {a["name"]: a for a in chip.agents(self.board(), NOW) if a.get("group")}
+        e = got["Entaliq"]
+        self.assertEqual((e["state"], e["status"], e["count"], e["due"], [m["root"] for m in e["members"]]),
+                         ("needs", "1 needs you", 1, 1, ["/e1", "/e2"]))
+        self.assertEqual((got["Other"]["state"], got["Other"]["count"]), ("working", 1))
+
+    def test_a_group_with_nothing_going_on_keeps_its_tab(self):
+        s = snap([agent("/n1"), agent("/e1")], [session("1", "/n1", "working"), session("2", "/e1", "closed")],
+                 groups=[{**self.GROUPS[0], "rest": True}, self.GROUPS[1]])
+        got = chip.agents(s, NOW)
+        self.assertEqual([a["root"] for a in got], [chip.GROUP + "Noory", chip.GROUP + "Entaliq", "/n1"])
+        self.assertEqual((got[1]["state"], got[1]["members"], chip.rows(s, got[1]["root"])), ("quiet", [], []))
+
+    def test_agents_in_no_group_go_to_the_group_that_takes_the_rest(self):
+        groups = [self.GROUPS[0], {**self.GROUPS[1], "rest": True}]
+        got = chip.agents({**self.board(), "groups": groups}, NOW)
+        self.assertEqual([a["root"] for a in got], self.TABS[:2] + ["/n1", chip.DRAWER])
+        self.assertEqual([m["root"] for m in got[1]["members"]], ["/e1", "/e2", "/x"])
+
+    def test_a_group_that_is_gone_falls_back_to_the_first(self):
+        self.assertEqual(chip.active_group(self.board("Deleted")), "Noory")
+
+    def test_hovering_a_group_lists_its_agents_with_what_each_is_doing(self):
+        got = chip.rows(self.board(), chip.GROUP + "Entaliq")
+        self.assertEqual([(r["agent"], r["sub"]) for r in got],
+                         [("/e1", "Permission · 4m"), ("/e2", "Your turn · 3d · 1 due")])
+
+    def test_without_groups_nothing_changes(self):
+        s = {**self.board(), "groups": []}
+        self.assertEqual([a["root"] for a in chip.agents(s, NOW)], ["/n1", "/e1", "/x", chip.DRAWER])
+
+
 class Rows(unittest.TestCase):
     def test_sessions_then_broken_routines_then_due_follow_ups_only(self):
         s = snap([agent("/a")],
@@ -154,7 +210,10 @@ class Layout(unittest.TestCase):
         self.assertEqual(self.widths(agents, 500)[:2], [46, 100])
 
     def test_busy_agents_share_what_named_quiet_agents_leave(self):
-        self.assertEqual(self.widths([self.seg("a"), self.seg("b", "working")], 600), [100, 484])
+        self.assertEqual(self.widths([self.seg("a"), self.seg("b", "working")], 400), [100, 284])
+
+    def test_a_busy_agent_alone_on_a_wide_strip_does_not_stretch_across_it(self):
+        self.assertEqual(self.widths([self.seg("a"), self.seg("b", "working")], 1000), [100, 320])
 
 
 if __name__ == "__main__":

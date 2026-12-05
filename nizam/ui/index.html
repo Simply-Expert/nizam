@@ -68,6 +68,7 @@ aside .row.agent[draggable] { cursor: grab; }
 aside .row.drop-before { box-shadow: 0 -2px 0 var(--accent); }
 aside .row.drop-after { box-shadow: 0 2px 0 var(--accent); }
 aside .row.dragging { opacity: .4; }
+aside .sep { width: 20px; height: 2px; border-radius: 1px; background: var(--line); margin: 12px 8px 6px; }
 aside .sec { font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); padding: 10px 8px 4px; font-weight: 600; }
 aside .foot { margin-top: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
 .chk { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); cursor: pointer; }
@@ -442,6 +443,11 @@ function sortedAgents() {
     return (cb.needs*100+cb.working*10+cb.inbox) - (ca.needs*100+ca.working*10+ca.inbox) || a.display_name.localeCompare(b.display_name);
   });
 }
+function agentSections(agents) {
+  const named = (DATA.groups || []).filter(g => !g.rest).map(g => ({name: g.name, agents: agents.filter(a => g.agents.includes(a.root))}));
+  const taken = new Set(named.flatMap(s => s.agents.map(a => a.root)));
+  return [...named, {name: null, agents: agents.filter(a => !taken.has(a.root))}];
+}
 function triageOn() { return !!(DATA.triage && DATA.triage.enabled); }
 function cardOf(id) { const i = triageOn() && DATA.triage.items.find(x => x.id === id); return i ? i.card : null; }
 async function copyText(t) {
@@ -481,12 +487,18 @@ function renderSide() {
   const waitingN = homeItems().length;
   h += `<div class="row tri ${SEL.home&&!SETTINGS?'on':''}" data-home="1" title="Everything that waits on you, in the order to look at it"><span class="name">Home</span>${triageOn()&&DATA.triage.reorder?'<span class="newo" title="A new order is ready">●</span>':''}<span class="cnt">${waitingN?`<b class="q">${waitingN}</b>`:''}</span></div>`;
   h += `<div class="row ${!SEL.agent&&!SEL.home&&!SETTINGS?'on':''}" data-a="" title="Follow-ups and requests from every agent, due or not"><span class="name">Follow-ups</span>${badges(counts([]), lateCount(null), requestCount(null))}</div>`;
-  h += `<div class="sec">Agents</div>`;
   const agents = sortedAgents();
-  for (const a of agents) {
-    const list = visible(byAgent(a.root));
-    if (!list.length && !showDone && !a.pinned && !lateCount(a.root) && !failingCount(a.root) && !requestCount(a.root)) continue;
-    h += `<div class="row agent ${SEL.agent===a.root&&!SETTINGS?'on':''}" draggable="true" data-root="${esc(a.root)}" data-a="${esc(a.root)}" title="${esc(a.display)}\nDrag to reorder · right-click to rename or pin">${a.pinned?'<span class="pin">📌</span>':''}<span class="name">${esc(a.display_name)}</span>${a.awake?'<span class="awake" title="Awake: open it in the Claude app on your phone">📱</span>':''}${badges(countsFor(list, a.root), lateCount(a.root), requestCount(a.root))}</div>`;
+  const shown = a => showDone || a.pinned || visible(byAgent(a.root)).length || lateCount(a.root) || failingCount(a.root) || requestCount(a.root);
+  let titled = false;
+  for (const sec of agentSections(agents)) {
+    const rows = sec.agents.filter(shown);
+    if (!rows.length) continue;
+    h += sec.name ? `<div class="sec">${esc(sec.name)}</div>` : titled ? `<div class="sep"></div>` : `<div class="sec">Agents</div>`;
+    titled = true;
+    for (const a of rows) {
+      const list = visible(byAgent(a.root));
+      h += `<div class="row agent ${SEL.agent===a.root&&!SETTINGS?'on':''}" draggable="true" data-root="${esc(a.root)}" data-a="${esc(a.root)}" title="${esc(a.display)}\nDrag to reorder · right-click to rename or pin">${a.pinned?'<span class="pin">📌</span>':''}<span class="name">${esc(a.display_name)}</span>${a.awake?'<span class="awake" title="Awake: open it in the Claude app on your phone">📱</span>':''}${badges(countsFor(list, a.root), lateCount(a.root), requestCount(a.root))}</div>`;
+    }
   }
   h += `<div class="foot"><label class="chk"><input type="checkbox" id="showDone" ${showDone?'checked':''}> Show done</label></div>`;
   const side = $('#side'); side.innerHTML = h;
@@ -521,6 +533,8 @@ function wireAgentRows(side, agents) {
       roots.splice(before ? i : i + 1, 0, DRAG);
       const moved = agentOf(DRAG), target = agentOf(el.dataset.root);
       if (moved && target && moved.pinned !== target.pinned) await api('/api/agents/set', {root: DRAG, pinned: target.pinned});
+      const groups = DATA.groups || [], home = r => groups.find(g => g.agents.includes(r)), to = home(el.dataset.root);
+      if (home(DRAG) !== to) await api('/api/groups', {groups: groups.map(g => ({...g, agents: g.agents.filter(r => r !== DRAG).concat(g === to ? [DRAG] : [])}))});
       await api('/api/agents/order', {roots});
       DRAG = null; refresh(true);
     });

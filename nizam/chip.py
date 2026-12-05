@@ -9,6 +9,7 @@ import hashlib
 import re
 import time
 
+from . import groups as groups_mod
 from .state import _ago
 
 PALETTE = ["#c2410c", "#7c3aed", "#059669", "#be185d", "#2563eb", "#0e7490", "#a16207", "#4f46e5", "#b91c1c", "#0f766e"]
@@ -17,6 +18,7 @@ ROWS_MAX = 10
 FOLLOWUPS_MAX = 4
 IDLE_AFTER = 12 * 3600
 DRAWER = "@idle"
+GROUP = "@group:"
 
 
 def _words(name: str) -> list[str]:
@@ -59,12 +61,10 @@ def _open_followups(snap: dict, root: str) -> list[dict]:
     return [f for f in snap.get("followups", []) if f["agent"] == root and not f.get("in_session")]
 
 
-def agents(snap: dict, now: float | None = None) -> list[dict]:
-    """Agents with nothing needing you and no session activity for IDLE_AFTER fold into one drawer at the end."""
-    now = time.time() if now is None else now
+def _entries(snap: dict, now: float) -> list[dict]:
     ordered = _order(snap)
     marks = dict(zip((a["root"] for a in ordered), _unique_initials([a["display_name"] for a in ordered])))
-    out, idle = [], []
+    out = []
     for a in ordered:
         root = a["root"]
         mine = [s for s in snap["sessions"] if s["agent"] == root]
@@ -87,9 +87,48 @@ def agents(snap: dict, now: float | None = None) -> list[dict]:
             state, status = "quiet", f"{due} follow-up{'s' * (due != 1)} due" if due else ""
         if state == "quiet" and not due and not a.get("pinned"):
             continue
-        entry = {"root": root, "name": a["display_name"], "initials": marks[root], "color": color(root),
-                 "state": state, "status": status, "due": due, "compact": state == "quiet", "last": last}
-        (idle if state in ("inbox", "quiet") and now - last >= IDLE_AFTER else out).append(entry)
+        out.append({"root": root, "name": a["display_name"], "initials": marks[root], "color": color(root),
+                    "state": state, "status": status, "due": due, "compact": state == "quiet", "last": last,
+                    "idle": state in ("inbox", "quiet") and now - last >= IDLE_AFTER})
+    return out
+
+
+def _group_status(members: list[dict]) -> tuple[str, str]:
+    count = {s: sum(m["state"] == s for m in members) for s in STATES}
+    if count["needs"]:
+        return "needs", f"{count['needs']} need{'s' * (count['needs'] == 1)} you"
+    if count["working"]:
+        return "working", f"{count['working']} working"
+    if count["inbox"]:
+        return "inbox", "Your turn" + (f" ({count['inbox']})" if count["inbox"] > 1 else "")
+    return "quiet", ""
+
+
+def active_group(snap: dict) -> str | None:
+    """The group the chip shows in full: the one you picked, or the first."""
+    names = groups_mod.names(snap.get("groups") or [])
+    picked = (snap.get("prefs") or {}).get("chip_group")
+    return picked if picked in names else (names[0] if names else None)
+
+
+def agents(snap: dict, now: float | None = None) -> list[dict]:
+    """Agents with nothing needing you and no session activity for IDLE_AFTER fold into one drawer at the end.
+    With groups, every group is a tab at the start, and only the active group's agents follow."""
+    now = time.time() if now is None else now
+    entries = _entries(snap, now)
+    groups = snap.get("groups") or []
+    active = active_group(snap)
+    out = []
+    for name in groups_mod.names(groups):
+        members = [e for e in entries if groups_mod.group_of(groups, e["root"]) == name]
+        state, status = _group_status(members)
+        out.append({"root": GROUP + name, "group": name, "name": name, "initials": "", "color": "#6b7280",
+                    "state": state, "status": status, "count": sum(m["state"] == state for m in members),
+                    "due": sum(m["due"] for m in members), "compact": True, "drawer": True, "members": members,
+                    "active": name == active})
+    mine = [e for e in entries if groups_mod.group_of(groups, e["root"]) == active]
+    out += [e for e in mine if not e["idle"]]
+    idle = [e for e in mine if e["idle"]]
     if idle:
         out.append({"root": DRAWER, "name": f"{len(idle)} idle", "initials": "", "color": "#6b7280",
                     "state": "quiet", "status": "", "due": sum(m["due"] for m in idle), "compact": True,
@@ -105,13 +144,21 @@ def _idle_row(m: dict, now: float) -> dict:
             "sub": when + due}
 
 
+def _member_row(m: dict, now: float) -> dict:
+    if m["idle"] or not m["status"]:
+        return _idle_row(m, now)
+    due = f" · {m['due']} due" if m["due"] and m["state"] != "quiet" else ""
+    return {"id": None, "agent": m["root"], "avatar": (m["initials"], m["color"]), "title": m["name"],
+            "sub": m["status"] + due, "state": m["state"]}
+
+
 def rows(snap: dict, root: str, cards: dict | None = None) -> list[dict]:
     """What hovering an agent lists: its open sessions (a closed one only when starred), routines that
-    need a look, then follow-ups that are due or late. The idle drawer lists its agents instead."""
-    if root == DRAWER:
+    need a look, then follow-ups that are due or late. The idle drawer and a group list their agents instead."""
+    if root == DRAWER or root.startswith(GROUP):
         now = time.time()
-        drawer = next((a for a in agents(snap, now) if a["root"] == DRAWER), None)
-        return [_idle_row(m, now) for m in drawer["members"]] if drawer else []
+        drawer = next((a for a in agents(snap, now) if a["root"] == root), None)
+        return [_member_row(m, now) for m in drawer["members"]] if drawer else []
     cards = cards or {}
     out = []
     for s in snap["sessions"]:
@@ -135,9 +182,9 @@ def rows(snap: dict, root: str, cards: dict | None = None) -> list[dict]:
 
 
 def layout(agents: list[dict], width: float, named_w, compact_w: float, gap: float, needs_weight: float,
-           full_min: float = 180) -> list[tuple]:
+           full_min: float = 180, full_max: float = 320) -> list[tuple]:
     """(agent, x0, x1) per segment. Quiet agents show their name while the strip has room for it and
-    shrink to the avatar only when it does not; busy agents share whatever is left."""
+    shrink to the avatar only when it does not; busy agents share whatever is left, up to full_max each."""
     if not agents:
         return []
     quiet = [a for a in agents if a["compact"]]
@@ -149,7 +196,7 @@ def layout(agents: list[dict], width: float, named_w, compact_w: float, gap: flo
     free = room - sum(quiet_w)
     spans, x, q = [], 6.0, iter(quiet_w)
     for a in agents:
-        w = next(q) if a["compact"] else free * weight(a) / weights
+        w = next(q) if a["compact"] else min(free * weight(a) / weights, full_max)
         spans.append((a, x, x + w))
         x += w + gap
     return spans

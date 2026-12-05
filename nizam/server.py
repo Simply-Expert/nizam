@@ -325,6 +325,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True, "already": bool(rec.get("already")),
                                "session_url": rec.get("session_url"), "page_url": rec.get("page_url")})
 
+        if parts == ["api", "groups"]:
+            b.persist.set_groups(body.get("groups"))
+            b.invalidate()
+            return self._json({"ok": True, "groups": b.persist.data["groups"]})
+
         if parts == ["api", "agents", "order"]:
             b.persist.set_agent_order(list(body.get("roots") or []))
             b.invalidate()

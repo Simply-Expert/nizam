@@ -22,6 +22,7 @@ from pathlib import Path
 
 from . import agents as agents_mod
 from . import followups as followups_mod
+from . import groups as groups_mod
 from . import requests as requests_mod
 from . import routines as routines_mod
 from . import providers
@@ -274,6 +275,11 @@ class Persisted:
                     a[k] = v
             if not a:
                 self.data["agents"].pop(root, None)
+            self.save()
+
+    def set_groups(self, groups) -> None:
+        with self.lock:
+            self.data["groups"] = groups_mod.clean(groups)
             self.save()
 
     def set_agent_order(self, roots: list[str]) -> None:
@@ -555,7 +561,8 @@ class Board:
         limits = [{"provider": p.name, **asdict(l)} for p in providers.active() for l in p.limits(now)]
         return {"generated_at": now, "agents": sorted(agents.values(), key=lambda a: a["display_name"].lower()),
                 "sessions": sessions, "limits": limits, "followups": followups, "routines": routines, "requests": requests, "prefs": self.persist.data["prefs"],
-                "sweep": self.persist.data.get("sweep"), "agent_order": self.persist.data.get("agent_order", [])}
+                "sweep": self.persist.data.get("sweep"), "agent_order": self.persist.data.get("agent_order", []),
+                "groups": self.persist.data.get("groups", [])}
 
     def _close(self, pid: int) -> None:
         terminal_mod.close_session(pid)

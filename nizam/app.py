@@ -593,7 +593,8 @@ class HoverListView(NSView):
                                    sz.width, sz.height), NSZeroRect, NSCompositingOperationSourceOver, 1.0, True, None)
                 tx = 12 + LIST_ICON + 9
             text(row["title"], tx, y + 4, 12, 0.0, NSColor.labelColor())
-            text(row["sub"], tx, y + 20, 10, 0.0, NSColor.secondaryLabelColor())
+            sub_color = CHIP_STATE_COLORS[row["state"]] if row.get("state") in ("needs", "working") else NSColor.secondaryLabelColor
+            text(row["sub"], tx, y + 20, 10, 0.0, sub_color())
 
 
 CHIP_STATE_COLORS = {"needs": NSColor.systemRedColor, "working": NSColor.systemOrangeColor,
@@ -633,16 +634,40 @@ def _drawer_stack_w(a):
     return DRAWER_AV + DRAWER_STEP * (min(len(a["members"]), DRAWER_SHOWN) - 1)
 
 
-def _drawer_due(a):
-    return f"{a['due']} due" if a["due"] else ""
+def _drawer_tails(a):
+    return [(f"{a['due']} due", NSColor.systemRedColor)] if a["due"] else []
+
+
+GROUP_BADGE, GROUP_INSET = 16, 11
+
+
+def _group_w(a):
+    w = 12 + _text_size(a["name"], 12, NSFontWeightSemibold).width + 12
+    return w + (GROUP_BADGE + 6 if a["state"] != "quiet" else 0)
+
+
+def _draw_group(a, x0, mid):
+    """A group's tab: its name, and how many of its agents are in its most pressing state."""
+    color = NSColor.labelColor() if a["active"] else NSColor.secondaryLabelColor()
+    _draw_text(a["name"], NSMakeRect(x0 + 12, mid - 8, 200, 16), 12, NSFontWeightSemibold, color)
+    if a["state"] == "quiet":
+        return
+    bx = x0 + 12 + _text_size(a["name"], 12, NSFontWeightSemibold).width + 6
+    CHIP_STATE_COLORS[a["state"]]().setFill()
+    NSBezierPath.bezierPathWithOvalInRect_(NSMakeRect(bx, mid - GROUP_BADGE / 2, GROUP_BADGE, GROUP_BADGE)).fill()
+    _draw_centered(str(a["count"]), bx + GROUP_BADGE / 2, mid, 10, NSFontWeightSemibold, NSColor.whiteColor())
 
 
 def _drawer_w(a):
+    if a.get("group"):
+        return _group_w(a)
     w = 10 + _drawer_stack_w(a) + 9 + _text_size(a["name"], 13, NSFontWeightSemibold).width + 14
-    return w + (_text_size(_drawer_due(a), 10.5, NSFontWeightSemibold).width + 8 if a["due"] else 0)
+    return w + sum(_text_size(t, 10.5, NSFontWeightSemibold).width + 8 for t, _ in _drawer_tails(a))
 
 
 def _draw_drawer(a, x0, mid):
+    if a.get("group"):
+        return _draw_group(a, x0, mid)
     shown = a["members"][:DRAWER_SHOWN]
     for i, m in reversed(list(enumerate(shown))):
         x = x0 + 10 + DRAWER_STEP * i
@@ -655,11 +680,11 @@ def _draw_drawer(a, x0, mid):
                        NSColor.whiteColor().colorWithAlphaComponent_(0.75))
     tx = x0 + 10 + _drawer_stack_w(a) + 9
     _draw_text(a["name"], NSMakeRect(tx, mid - 9, 200, 18), 13, NSFontWeightSemibold, NSColor.secondaryLabelColor())
-    if a["due"]:
-        dx = tx + _text_size(a["name"], 13, NSFontWeightSemibold).width + 8
-        due = _drawer_due(a)
-        _draw_centered(due, dx + _text_size(due, 10.5, NSFontWeightSemibold).width / 2, mid, 10.5,
-                       NSFontWeightSemibold, NSColor.systemRedColor())
+    dx = tx + _text_size(a["name"], 13, NSFontWeightSemibold).width + 8
+    for tail, tail_color in _drawer_tails(a):
+        w = _text_size(tail, 10.5, NSFontWeightSemibold).width
+        _draw_centered(tail, dx + w / 2, mid, 10.5, NSFontWeightSemibold, tail_color())
+        dx += w + 8
 
 
 class TeamChipView(NSView):
@@ -719,10 +744,18 @@ class TeamChipView(NSView):
                            NSColor.secondaryLabelColor())
             return
         mid = b.size.height / 2
+        tabs_end = max((x1 for a, _, x1 in self._spans if a.get("group")), default=None)
+        if tabs_end is not None and tabs_end < self._spans[-1][2]:
+            NSColor.separatorColor().setFill()
+            NSBezierPath.fillRect_(NSMakeRect(tabs_end + CHIP_GAP / 2 - 0.5, 14, 1, b.size.height - 28))
         for a, x0, x1 in self._spans:
-            seg = NSMakeRect(x0, 4, x1 - x0, b.size.height - 8)
+            inset = GROUP_INSET if a.get("group") else 4
+            seg = NSMakeRect(x0, inset, x1 - x0, b.size.height - 2 * inset)
             pill = NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(seg, seg.size.height / 2, seg.size.height / 2)
-            if a["state"] == "needs":
+            if a.get("active"):
+                NSColor.labelColor().colorWithAlphaComponent_(0.16).setFill()
+                pill.fill()
+            elif a["state"] == "needs":
                 NSColor.systemRedColor().colorWithAlphaComponent_(0.14).setFill()
                 pill.fill()
                 NSColor.systemRedColor().colorWithAlphaComponent_(0.8).setStroke()
@@ -1162,8 +1195,8 @@ class AppDelegate(NSObject):
 
     @objc.python_method
     def _sync_chip_sub(self):
-        drawer = next((a for a in self.chip_view.agents if a.get("drawer")), None)
-        m = next((m for m in drawer["members"] if m["root"] == self.chip_sub_root), None) if drawer else None
+        m = next((m for a in self.chip_view.agents if a.get("drawer") for m in a["members"]
+                  if m["root"] == self.chip_sub_root), None)
         if not m or not self.chip_list_panel.isVisible():
             self.hide_chip_sub()
             return
@@ -1191,7 +1224,11 @@ class AppDelegate(NSObject):
             self.chip_list_panel.orderOut_(None)
             self.hide_chip_sub()
             return
-        if a.get("drawer"):
+        if a.get("group"):
+            head = a["name"] if a["active"] else f"{a['name']} · click to switch to it"
+            rows = chip.rows(self.snap, a["root"]) or [
+                {"id": None, "inert": True, "title": "Nothing going on", "sub": "No open sessions or follow-ups due"}]
+        elif a.get("drawer"):
             head, rows = f"Quiet for {chip.IDLE_AFTER // 3600} hours or more", chip.rows(self.snap, chip.DRAWER)
         else:
             head, rows = a["name"], self._agent_rows(a["root"], a["name"])
@@ -1218,6 +1255,12 @@ class AppDelegate(NSObject):
     @objc.python_method
     def chip_clicked(self, root):
         self.hide_chip_list()
+        if root.startswith(chip.GROUP):
+            self.board.persist.set_pref("chip_group", root[len(chip.GROUP):])
+            self.snap["prefs"] = self.board.persist.data["prefs"]
+            self.chip_view.agents = chip.agents(self.snap)
+            self.chip_view.setNeedsDisplay_(True)
+            return
         self._show_board(self.chip_view)
         if root != chip.DRAWER:
             self.vc.show_agent(root)

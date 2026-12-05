@@ -445,6 +445,61 @@ def star_cmd(action: str | None, session: str | None) -> int:
     return 0
 
 
+def _pick_agent(agents: list[dict], word: str) -> dict | str:
+    """The one agent a word names (its name, folder or a part of either), or why there is none."""
+    w = word.lower().rstrip("/")
+    exact = [a for a in agents if w in (a["display_name"].lower(), a["root"].lower(), a["name"].lower())]
+    hits = exact or [a for a in agents if w in a["display_name"].lower() or w in a["root"].lower()]
+    if len(hits) == 1:
+        return hits[0]
+    return f"no agent matches '{word}'" if not hits else (
+        f"'{word}' matches {len(hits)} agents: " + ", ".join(a["display_name"] for a in hits))
+
+
+def group_cmd(action: str, args: list[str]) -> int:
+    import urllib.error
+    from . import groups
+    try:
+        board = _api("/api/board")
+    except (OSError, urllib.error.URLError):
+        print("Nizam is not running; start it with: nizam app --detach", file=sys.stderr)
+        return 1
+    current = board.get("groups", [])
+    if action == "list":
+        if not current:
+            print("no groups yet; make one with: nizam group set <group> <agent>...")
+            return 0
+        for name in groups.names(current):
+            members = [a["display_name"] for a in board["agents"] if groups.group_of(current, a["root"]) == name]
+            rest = next((g.get("rest") for g in current if g["name"] == name), name == groups.OTHER)
+            print(f"{name}{' (takes agents in no group)' if rest else ''}: {', '.join(members) or '-'}")
+        return 0
+    need = {"set": 2, "unset": 1, "order": 1, "rename": 2, "remove": 1, "rest": 1}[action]
+    if len(args) < need or (action in ("rename", "remove", "rest") and len(args) != need):
+        print("usage: nizam group list | set <group> <agent>... | unset <agent>... | order <group>... | "
+              "rename <old> <new> | remove <group> | rest <group>", file=sys.stderr)
+        return 2
+    known = {g["name"].lower() for g in current}
+    named = args if action == "order" else [] if action in ("set", "unset") else args[:1]
+    missing = [n for n in named if n.lower() not in known]
+    if missing:
+        print(f"no group named {', '.join(missing)}", file=sys.stderr)
+        return 1
+    if action in ("set", "unset"):
+        picked = [_pick_agent(board["agents"], w) for w in (args[1:] if action == "set" else args)]
+        problems = [p for p in picked if isinstance(p, str)]
+        if problems:
+            print("; ".join(problems), file=sys.stderr)
+            return 1
+        roots = [a["root"] for a in picked]
+        new = groups.assign(current, args[0], roots) if action == "set" else groups.unassign(current, roots)
+    else:
+        new = {"order": lambda: groups.reorder(current, args), "rename": lambda: groups.rename(current, *args),
+               "remove": lambda: groups.remove(current, args[0]), "rest": lambda: groups.set_rest(current, args[0])}[action]()
+    _api("/api/groups", {"groups": new})
+    return group_cmd("list", [])
+
+
 def sweep_cmd(dry: bool) -> int:
     import urllib.error
     try:
@@ -545,6 +600,10 @@ def main(argv: list[str] | None = None) -> int:
     st = sub.add_parser("star", help="star this session so it comes first and notifies each turn: on | off | show")
     st.add_argument("action", nargs="?", choices=("on", "off", "show"), default="on")
     st.add_argument("--session", help="a session id or its first characters (default: the session this runs in)")
+    gr = sub.add_parser("group", help="groups of agents on the team chip: list | set <group> <agent>... | "
+                                      "unset <agent>... | order <group>... | rename <old> <new> | remove <group> | rest <group>")
+    gr.add_argument("action", nargs="?", choices=("list", "set", "unset", "order", "rename", "remove", "rest"), default="list")
+    gr.add_argument("args", nargs="*")
     fu = sub.add_parser("followups", help="hour [<time>]: when follow-ups without a time come up (default 10:00)")
     fu.add_argument("action", choices=("hour",))
     fu.add_argument("when", nargs="*", help="10am, 20:00, 8pm")
@@ -582,6 +641,8 @@ def main(argv: list[str] | None = None) -> int:
         return sweep_cmd(a.dry_run)
     if a.cmd == "star":
         return star_cmd(a.action, a.session)
+    if a.cmd == "group":
+        return group_cmd(a.action, a.args)
     if a.cmd == "followups":
         return followups_cmd(a.action, a.when)
     if a.cmd == "telegram":
