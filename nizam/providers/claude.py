@@ -42,6 +42,7 @@ TASK_ENDED = {"completed", "failed", "killed", "stopped"}
 _NOTIFICATION = re.compile(r"<task-notification>(.*?)</task-notification>", re.S)
 _TASK_ID = re.compile(r"<task-id>([\w-]+)</task-id>")
 _STATUS = re.compile(r"<status>(\w+)</status>")
+_EXPIRED = re.compile(r"<event>\[Monitor expired\b")
 
 HOOK_EVENTS = {
     "SessionStart": None,
@@ -272,7 +273,7 @@ def _track_task(bg: dict, r: dict, ts: float) -> None:
 
 
 def _end_tasks(bg: dict, e: dict) -> None:
-    # Monitor events arrive as notifications too; only the final one carries a <status>.
+    # Monitor events arrive as notifications too; only the final one carries a <status>, or says it expired.
     if e.get("type") == "user":
         text = _user_text((e.get("message") or {}).get("content")) or ""
     elif e.get("type") == "attachment":
@@ -283,7 +284,7 @@ def _end_tasks(bg: dict, e: dict) -> None:
         return
     for block in _NOTIFICATION.findall(text):
         tid, status = _TASK_ID.search(block), _STATUS.search(block)
-        if tid and status and status.group(1) in TASK_ENDED:
+        if tid and ((status and status.group(1) in TASK_ENDED) or _EXPIRED.search(block)):
             bg.pop(tid.group(1), None)
 
 

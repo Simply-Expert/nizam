@@ -67,9 +67,10 @@ def launched(result: dict, ts: float, cwd: str) -> dict:
     return user([{"type": "tool_result", "content": "started"}], ts, cwd, toolUseResult=result)
 
 
-def notification(task_id: str, ts: float, cwd: str, status: str | None = "completed", queued: bool = False) -> dict:
+def notification(task_id: str, ts: float, cwd: str, status: str | None = "completed", queued: bool = False,
+                 event: str = "tick") -> dict:
     body = f"<task-notification>\n<task-id>{task_id}</task-id>\n" + \
-           (f"<status>{status}</status>\n" if status else "<event>tick</event>\n") + "</task-notification>"
+           (f"<status>{status}</status>\n" if status else f"<event>{event}</event>\n") + "</task-notification>"
     if queued:
         return {"type": "attachment", "timestamp": iso(ts), "attachment": {"type": "queued_command", "prompt": body}}
     return user(body, ts, cwd)

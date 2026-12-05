@@ -116,9 +116,12 @@ class Transcripts(Case):
             fx.launched({"isAsync": True, "status": "async_launched", "agentId": "a1"}, t0 + 3, self.cwd),
             fx.launched({"taskId": "mon1", "timeoutMs": 600000, "persistent": False}, t0 + 4, self.cwd),
             fx.launched({"taskId": "wf1"}, t0 + 5, self.cwd),
+            fx.launched({"taskId": "mon2", "timeoutMs": 600000, "persistent": False}, t0 + 5, self.cwd),
             fx.notification("bsh1", t0 + 6, self.cwd),
             fx.notification("a1", t0 + 7, self.cwd, status="failed", queued=True),
             fx.notification("mon1", t0 + 8, self.cwd, status=None),
+            fx.notification("mon2", t0 + 8, self.cwd, status=None,
+                            event="[Monitor expired after 10m with 3 events delivered. Re-arm it if you still need the watch.]"),
             fx.launched({"task_id": "wf1", "message": "Successfully stopped task: wf1"}, t0 + 9, self.cwd),
             fx.assistant("waiting", t0 + 10, self.cwd),
         ])
