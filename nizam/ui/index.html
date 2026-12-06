@@ -977,17 +977,19 @@ function renderRoutine(d, r) {
     ${L ? `<div class="msg">${esc(L.summary || '(no output)')}</div>` : `<div class="msg muted">No run recorded yet.</div>`}
     ${r.kind === 'script' ? `<div class="prompt" style="margin-top:12px">$ ${esc(r.command)}${r.about ? '\n' + esc(r.about) : ''}</div>` : ''}
     <div class="path">${esc(r.file)} · the agent edits this file${L && L.log ? `<br>${esc(L.log)}` : ''}</div>`;
+  // The session runs on the routine's own Mac, where a peer's "@name:" prefix means nothing.
+  const file = r.file.replace(/^@[^:]+:/, '');
   const startSession = async (prompt, title) => {
     const res = await api('/api/start', {cwd: r.cwd, prompt, title});
     if (res.error) { toast(res.error); return; }
     toast('Session started', true); setTimeout(() => refresh(true), 1500);
   };
   if ($('#rtFix')) $('#rtFix').addEventListener('click', () => startSession(
-    `The script routine "${r.name}" (${r.file}) ${r.status === 'timed_out' ? 'timed out' : 'failed'} on its last run (${L.when}).\n\nCommand: ${r.command}\nFull log: ${L.log}\n\nEnd of its output:\n${(L.summary || '').slice(-1200)}\n\nFind the cause and fix it, then run \`nizam run ${r.file}\` to confirm it completes.`,
+    `The script routine "${r.name}" (${file}) ${r.status === 'timed_out' ? 'timed out' : 'failed'} on its last run (${L.when}).\n\nCommand: ${r.command}\nFull log: ${L.log}\n\nEnd of its output:\n${(L.summary || '').slice(-1200)}\n\nFind the cause and fix it, then run \`nizam run ${file}\` to confirm it completes.`,
     `Fix routine: ${r.name}`));
   $('#rtDel').addEventListener('click', async () => {
     if (!await confirmBox(`Delete the routine "${r.name}"?`, 'This starts a session in the agent that deletes the routine file, removes its schedule, and cleans up anything that points to it.', 'Start session')) return;
-    startSession(`Delete the routine "${r.name}" (${r.file}).\n\n`
+    startSession(`Delete the routine "${r.name}" (${file}).\n\n`
       + `1. Delete the file (\`git rm\` in a git repo).\n`
       + `2. Run \`nizam routines sync\` so launchd drops its schedule, then check \`nizam routines list\` no longer shows it.\n`
       + `3. Search this agent for anything that names it (CLAUDE.md, READMEs, other routines, scripts) and update it.${r.kind === 'script' ? ` If \`${r.command}\` or its env file is used by nothing else, ask me before deleting it.` : ''}\n`
