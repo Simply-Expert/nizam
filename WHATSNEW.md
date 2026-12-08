@@ -2,6 +2,17 @@
 
 The newest release is at the top.
 
+## 0.6.7 · 8 Dec 2026
+
+- **Every Mac says which mode its sessions start in.** *New sessions start in* in Settings is now
+  kept with the rest of the board settings, not with the phone bot, so it works on a Mac that has
+  no bot. Before, such a Mac started every woken agent, and every talk between its agents, in
+  *Accept edits*. A mode you already picked carries over.
+- **Sessions you start or wake on another Mac use this Mac's mode**, and so does a talk an agent
+  here starts with an agent there. *Other Macs* shows each Mac's own mode and can change it.
+- **Fixing or removing another Mac's routine from the board works.** The session it starts gave
+  that Mac the board's `@mini:` path, which it does not know.
+
 ## 0.6.6 · 5 Dec 2026
 
 - **Group your agents.** `nizam group set Work growth desk` puts agents in a group; `nizam group`
