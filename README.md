@@ -389,10 +389,11 @@ Sessions Nizam starts or resumes in a terminal have Remote Control on too (`clau
 so you can pick any of them up in the Claude app. *Reachable from your phone* in Settings turns this
 off. It needs a claude.ai sign-in, and without one Nizam leaves the flag out.
 
-Every session Nizam starts, from the board, the menu bar or the phone, starts in `acceptEdits` mode.
-*New sessions start in* in Settings changes that, and *Phone* sets the idle time; so do
-`permission_mode` (`default`, `acceptEdits`, `plan`, `auto`) and `idle_hours` (`0` for never) in
-`~/.nizam/telegram.json`.
+Every session Nizam starts or wakes, from the board, the menu bar, the phone or a talk between agents,
+starts in `acceptEdits` mode. *New sessions start in* in Settings changes that for each Mac (`default`,
+`acceptEdits`, `plan` or `auto`). A session you start or wake on another Mac, and a talk an agent here
+starts with an agent there, uses this Mac's mode. *Other Macs* shows each Mac's own mode and can change
+it. *Phone* sets the idle time, as does `idle_hours` (`0` for never) in `~/.nizam/telegram.json`.
 The bot can also message you first. `/notify on` (or `nizam telegram notify on`) sends you what newly
 needs you: a blocked session, a routine that failed or found something, a follow-up due at its time.
 It waits until the Mac has gone untouched for 5 minutes, so you don't get a buzz on your phone for

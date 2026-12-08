@@ -35,7 +35,7 @@ from UserNotifications import (
 from WebKit import WKWebView, WKWebViewConfiguration, WKUserContentController
 import objc
 
-from . import chip, peers, providers, sweep, telegram, terminal, triage, update
+from . import chip, peers, providers, settings, sweep, telegram, terminal, triage, update
 from .paths import NIZAM_DIR, ensure_dirs
 from .cli import start_update
 from .launch import BUNDLE_ID, NOTIFICATION_SOUND, PID_FILE, QUIT_FLAG, app_running, login_enabled, set_login
@@ -1387,7 +1387,7 @@ class AppDelegate(NSObject):
     @objc.python_method
     def _start_session(self, cwd):
         prefs = self.board.persist.data["prefs"]
-        mode = telegram.start_mode()
+        mode = settings.start_mode()
         self.board.persist.set_pref("last_start", {"cwd": cwd, "at": time.time()})
         if self._on_peer(["api", "start"], {"cwd": cwd, "prompt": "", "permission_mode": mode}):
             return

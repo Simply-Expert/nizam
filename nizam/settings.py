@@ -7,13 +7,32 @@ read here but changed through the app.
 """
 from __future__ import annotations
 
+import json
 import re
 
 from . import __version__, peers, reminders, sweep, telegram, terminal, update
 from .followups import default_hour
 from .launch import app_running, login_enabled, set_login
+from .paths import STATE_FILE
 
 PERMISSION_MODES = ("acceptEdits", "default", "plan", "auto")
+DEFAULT_START_MODE = "acceptEdits"
+
+
+def start_mode() -> str:
+    """The permission mode sessions this Mac starts or wakes begin in."""
+    try:
+        mode = json.loads(STATE_FILE.read_text(encoding="utf-8"))["prefs"].get("start_mode")
+    except (OSError, ValueError, KeyError):
+        mode = None
+    # Older versions kept it with the phone settings.
+    mode = mode or telegram.load_config().get("permission_mode")
+    return mode if mode in PERMISSION_MODES else DEFAULT_START_MODE
+
+
+def mode_or_mine(mode) -> str:
+    """A mode another Mac passed along, or this Mac's own when it passed none we know."""
+    return mode if mode in PERMISSION_MODES else start_mode()
 
 
 def read(board) -> dict:
@@ -29,6 +48,7 @@ def read(board) -> dict:
                 "terminal": terminal.terminal_for(prefs),
                 "remote_control": bool(prefs.get("remote_control", True)),
                 "triage": bool(prefs.get("triage")),
+                "start_mode": start_mode(), "modes": list(PERMISSION_MODES),
                 "current": info and info.get("current"), "latest": info and info.get("latest")},
         "followups": {"hour": f"{h:02d}:{m:02d}"},
         "sweep": {**sweep.prefs_of(prefs), "day_names": list(sweep.DAY_NAMES)},
@@ -37,9 +57,7 @@ def read(board) -> dict:
         "telegram": {"bot": cfg.get("bot") if cfg.get("token") else None, "paired": len(cfg.get("users") or []),
                      "notify": cfg.get("notify", "off"),
                      "away_minutes": cfg.get("away_minutes", telegram.DEFAULT_AWAY_MINUTES),
-                     "permission_mode": cfg.get("permission_mode", telegram.DEFAULT_PERMISSION_MODE),
-                     "idle_hours": cfg.get("idle_hours", telegram.DEFAULT_IDLE_HOURS),
-                     "modes": list(PERMISSION_MODES)},
+                     "idle_hours": cfg.get("idle_hours", telegram.DEFAULT_IDLE_HOURS)},
     }
 
 
@@ -134,10 +152,10 @@ def apply(board, changes: dict) -> None:
             tg["away_minutes"] = _number(v, 1, 240, "Minutes away")
         elif k == "idle_hours":
             tg["idle_hours"] = _number(v, 0, 72, "Hours")
-        elif k == "permission_mode":
+        elif k == "start_mode":
             if v not in PERMISSION_MODES:
                 raise ValueError(f"Unknown permission mode: {v}")
-            tg["permission_mode"] = v
+            board.persist.set_pref("start_mode", v)
         else:
             raise ValueError(f"Unknown setting: {k}")
     if tg:

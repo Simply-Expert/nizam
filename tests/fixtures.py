@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nizam import cli, state
+from nizam import cli, settings, state
 from nizam.providers import claude
 
 
@@ -25,6 +25,7 @@ def point_at(home: Path) -> list:
             mock.patch.object(claude, "USAGE_ROWS_FILE", home / ".nizam" / "usage-claude-rows.json"),
             mock.patch.object(state, "EVENTS_FILE", home / ".nizam" / "events.jsonl"),
             mock.patch.object(state, "STATE_FILE", home / ".nizam" / "state.json"),
+            mock.patch.object(settings, "STATE_FILE", home / ".nizam" / "state.json"),
             mock.patch.object(state.requests_mod, "board_rows", lambda now: []),
             mock.patch.object(state.routines_mod, "hidden_sessions", lambda: {}),
             mock.patch.object(state.routines_mod, "board_rows", lambda agent, acks: []),

@@ -47,7 +47,6 @@ REQUEST_BUTTONS = 5
 HOUSEKEEP_EVERY = 60
 DEFAULT_IDLE_HOURS = 3
 RETIRE_GRACE = 10 * 60
-DEFAULT_PERMISSION_MODE = "acceptEdits"
 DEFAULT_AWAY_MINUTES = 5
 NOTIFY_MODES = ("off", "away", "always")
 TELL_EVERY = 20
@@ -202,8 +201,18 @@ def load_config() -> dict:
     return _load(CONFIG_FILE)
 
 
-def start_mode() -> str:
-    return load_config().get("permission_mode", DEFAULT_PERMISSION_MODE)
+def disconnect() -> None:
+    """Forget the bot and its pairings; a start mode chosen here before it moved to Settings stays."""
+    mode = load_config().get("permission_mode")
+    if mode:
+        save_config({"permission_mode": mode})
+    else:
+        CONFIG_FILE.unlink(missing_ok=True)
+
+
+def _start_mode() -> str:
+    from .settings import start_mode   # settings imports this module
+    return start_mode()
 
 
 def save_config(d: dict) -> None:
@@ -653,7 +662,7 @@ class Bot:
                 return
         name = agent["display_name"]
         msg = self.send(chat, f"Waking {name}…")
-        mode = self.cfg.get("permission_mode", DEFAULT_PERMISSION_MODE)
+        mode = _start_mode()
         try:
             rec = remote.wake(Path(agent["root"]), name, mode)
         except remote.WakeError as e:
@@ -670,7 +679,7 @@ class Bot:
         self.edit(chat, msg, text, links)
 
     def start_followup(self, chat: int, agent: dict, f: dict) -> None:
-        mode = self.cfg.get("permission_mode", DEFAULT_PERMISSION_MODE)
+        mode = _start_mode()
         self._start_task(chat, agent, f["id"][2:], followups_mod.prompt(f), f["title"][:60], Path(f["cwd"]), mode)
 
     def start_request(self, chat: int, agent: dict, q: dict) -> None:

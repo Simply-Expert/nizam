@@ -332,8 +332,9 @@ def talk_peer(cwd: Path, to: str) -> tuple[str, Peer]:
     return me, peer
 
 
-def wake_remote(me: str, peer: Peer, topic: str) -> dict:
-    return _ask(peer, ["api", "requests", "talk"], {"from": me, "root": str(peer.root), "topic": topic}, timeout=90)
+def wake_remote(me: str, peer: Peer, topic: str, mode: str) -> dict:
+    return _ask(peer, ["api", "requests", "talk"], {"from": me, "root": str(peer.root), "topic": topic, "mode": mode},
+                timeout=90)
 
 
 def sleep_remote(me: str, peer: Peer) -> bool:

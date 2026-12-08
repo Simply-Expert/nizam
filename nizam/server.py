@@ -128,7 +128,7 @@ class Handler(BaseHTTPRequestHandler):
             if not topic:
                 return self._json({"error": "the topic is empty"}, 400)
             name = next((a["display_name"] for a in self.board.snapshot()["agents"] if a["root"] == str(root)), root.name)
-            rec = remote.wake(root, name, telegram.start_mode(), task=f"talk-@{me}",
+            rec = remote.wake(root, name, settings.mode_or_mine(body.get("mode")), task=f"talk-@{me}",
                               prompt=requests.talk_prompt(me, topic), title=f"talk with {me}")
             return self._json({"ok": True, "already": bool(rec.get("already")), "session_url": rec.get("session_url")})
         except (requests.Refused, remote.WakeError) as e:
@@ -155,7 +155,7 @@ class Handler(BaseHTTPRequestHandler):
             t = triage.get()
             view = t.view(snap) if t else {"enabled": False}
             now = snap["generated_at"]
-            return self._json({**snap, "triage": view, "start_mode": telegram.start_mode(),
+            return self._json({**snap, "triage": view, "start_mode": settings.start_mode(),
                                "home": home.build(snap, view, routines.runs_since(now - home.RECENT_SECS), now,
                                                   [] if self._peer() else peers.recents(now))})
         if u.path == "/api/settings":
@@ -188,6 +188,8 @@ class Handler(BaseHTTPRequestHandler):
         if peer:
             launcher = term = terminal.TMUX
         elif fwd := peers.route(parts, body):
+            if fwd[1] in (["api", "agents", "wake"], ["api", "start"]):
+                fwd[2].setdefault("permission_mode", settings.start_mode())
             return self._json(peers.forward(*fwd, launcher=term))
 
         if parts[:2] == ["api", "sessions"] and len(parts) == 4:
@@ -260,7 +262,7 @@ class Handler(BaseHTTPRequestHandler):
             if body.get("worktree") and not terminal.git_root(cwd):
                 return self._json({"error": "Not a git repository, so no worktree can be created"}, 400)
             sid = terminal.start(cwd, prompt=str(body.get("prompt") or ""),
-                                 permission_mode=str(body.get("permission_mode") or telegram.start_mode()),
+                                 permission_mode=settings.mode_or_mine(body.get("permission_mode")),
                                  worktree=bool(body.get("worktree")), paste_only=bool(body.get("paste")),
                                  launcher=term if body.get("worktree") else launcher,
                                  remote=terminal.remote_for(prefs, str(body.get("title") or "")))
@@ -316,7 +318,7 @@ class Handler(BaseHTTPRequestHandler):
                 stopped = remote.stop(Path(a["root"]))
                 b.invalidate()
                 return self._json({"ok": True, "stopped": stopped})
-            mode = telegram.start_mode()
+            mode = settings.mode_or_mine(body.get("permission_mode"))
             try:
                 rec = remote.wake(Path(a["root"]), a["display_name"], mode)
             except remote.WakeError as e:
@@ -435,9 +437,11 @@ class Handler(BaseHTTPRequestHandler):
                 elif action == "telegram-pair":
                     telegram.pair(str(body.get("code") or ""))
                 elif action == "telegram-disconnect":
-                    telegram.CONFIG_FILE.unlink(missing_ok=True)
+                    telegram.disconnect()
                 elif action == "check-update":
                     update.check()
+                elif action == "peer-mode":
+                    peers.set_start_mode(str(body.get("peer") or ""), str(body.get("mode") or ""))
                 else:
                     return self._json({"error": "unknown action"}, 400)
             except telegram.TelegramError as e:

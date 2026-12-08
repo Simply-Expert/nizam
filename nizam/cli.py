@@ -252,7 +252,7 @@ def telegram_cmd(action: str, args: list[str]) -> int:
             return 1
         telegram.configure(notify=mode)
     elif action == "off":
-        telegram.CONFIG_FILE.unlink(missing_ok=True)
+        telegram.disconnect()
         print("✓ telegram is off; agents already awake stay awake until you run nizam sleep in their folder")
         return 0
     _say(phone_lines())
@@ -267,7 +267,7 @@ def _agent_name(root: Path) -> str:
 
 
 def wake_cmd(where: str, stop: bool) -> int:
-    from . import remote, telegram
+    from . import remote, settings
     from .agents import find_agent_root
     root = find_agent_root(Path(where).resolve())
     name = _agent_name(root)
@@ -275,7 +275,7 @@ def wake_cmd(where: str, stop: bool) -> int:
         print(f"{name} is asleep" if remote.stop(root) else f"{name} wasn't awake")
         return 0
     try:
-        rec = remote.wake(root, name, telegram.load_config().get("permission_mode", telegram.DEFAULT_PERMISSION_MODE))
+        rec = remote.wake(root, name, settings.start_mode())
     except remote.WakeError as e:
         print(f"could not wake {name}: {e}", file=sys.stderr)
         return 1
@@ -332,17 +332,16 @@ def request_cmd(action: str, args: list[str]) -> int:
             if len(args) < 2:
                 print("usage: nizam request wake <peer> <what to talk about>  (use - to read it from stdin)", file=sys.stderr)
                 return 2
-            from . import remote, telegram
+            from . import remote, settings
             me, peer = requests.talk_peer(here, args[0])
             body = requests.clean(sys.stdin.read() if args[1:] == ["-"] else " ".join(args[1:]))
             if not body:
                 raise requests.Refused("say what you want to talk about")
             try:
                 if peer.mac:
-                    rec = requests.wake_remote(me, peer, body)
+                    rec = requests.wake_remote(me, peer, body, settings.start_mode())
                 else:
-                    rec = remote.wake(peer.root, _agent_name(peer.root),
-                                      telegram.load_config().get("permission_mode", telegram.DEFAULT_PERMISSION_MODE),
+                    rec = remote.wake(peer.root, _agent_name(peer.root), settings.start_mode(),
                                       task=f"talk-{me}", prompt=requests.talk_prompt(me, body), title=f"talk with {me}")
             except remote.WakeError as e:
                 print(f"could not wake '{peer.handle}': {e}", file=sys.stderr)

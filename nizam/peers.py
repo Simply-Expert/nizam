@@ -178,7 +178,7 @@ class Peer:
 
     def status(self, now: float) -> dict:
         return {"name": self.name, "ssh": self.ssh, "ok": bool(self.fetched) and now - self.fetched < 30,
-                "error": self.error, "seen": self.fetched or None}
+                "error": self.error, "seen": self.fetched or None, "start_mode": (self.board or {}).get("start_mode")}
 
     def attach_command(self, tmux: str) -> str:
         # Quoted even when plain: zsh there would expand a bare "=name" to a command's path.
@@ -246,6 +246,18 @@ def saw(name: str, now: float | None = None) -> None:
             os.replace(tmp, PEERS_DIR / SEEN)
         except OSError as e:
             sys.stderr.write(f"peers: could not note that {name} shows this Mac: {e}\n")
+
+
+def set_start_mode(name: str, mode: str) -> None:
+    """Change the mode the other Mac starts and wakes sessions in; ValueError says why it could not."""
+    r = ask(name, ["api", "settings"], {"start_mode": mode})
+    if r.get("error"):
+        raise ValueError(str(r["error"]))
+    with _lock:
+        p = _peers.get(name)
+        if p and p.board is not None:
+            p.board["start_mode"] = mode
+            p.poke.set()
 
 
 def ask(name: str, parts: list[str], body: dict, timeout: float = TIMEOUT, retry: bool = False) -> dict:

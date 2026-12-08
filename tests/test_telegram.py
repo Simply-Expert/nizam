@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import fixtures  # noqa: F401  (puts the repo on sys.path)
-from nizam import providers, telegram as T
+from nizam import providers, settings, telegram as T
 from nizam.providers.claude import Claude
 
 ME, STRANGER = 111, 999
@@ -68,6 +68,7 @@ class Bot(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp()).resolve()
         self.patches = [mock.patch.object(T, "CONFIG_FILE", self.tmp / "telegram.json"),
+                        mock.patch.object(settings, "STATE_FILE", self.tmp / "state.json"),
                         mock.patch.object(T, "STATE_FILE", self.tmp / "telegram-state.json"),
                         mock.patch.object(T, "NIZAM_DIR", self.tmp),
                         mock.patch.object(T, "_path", lambda: str(Path(sys.executable).parent)),

@@ -1118,16 +1118,18 @@ function renderSettings() {
     + P.list.map(p => {
         const st = P.status.find(x => x.name === p.name) || {};
         const state = st.ok ? 'connected' : st.error ? `<b class="warn">not reachable</b>: ${esc(st.error)}` : 'connecting…';
-        return setRow(esc(p.name), `<code>${esc(p.ssh)}</code> · ${state}. Its agents show here marked “${esc(p.name)}”; sessions you start or open on them run there in tmux and open here over SSH.`,
-                      `<button data-act="peer-remove" data-peer="${esc(p.name)}">Remove</button>`);
+        const mode = st.start_mode
+          ? `<select data-peer-mode="${esc(p.name)}" title="What ${esc(p.name)} starts sessions in on its own: from its menu bar, its phone bot, and talks between its agents">${opts(A.modes.map(m => [m, MODE_LABEL[m] || m]), st.start_mode)}</select>` : '';
+        return setRow(esc(p.name), `<code>${esc(p.ssh)}</code> · ${state}. Its agents show here marked “${esc(p.name)}”; sessions you start or open on them run there in tmux and open here over SSH, in this Mac’s mode. ${mode ? 'What it starts on its own begins in the mode picked here.' : ''}`,
+                      `${mode}<button data-act="peer-remove" data-peer="${esc(p.name)}">Remove</button>`);
       }).join('')
     + setRow('Show another Mac', 'A Mac running Nizam that this Mac can reach with <code>ssh</code> and your key, no password. Its board joins this one. It needs <code>brew install tmux</code>.',
              `<input type="text" id="peerName" placeholder="mini" spellcheck="false" autocomplete="off" style="width:70px"><input type="text" class="wide" id="peerSsh" placeholder="you@your-mac.local" spellcheck="false" autocomplete="off"><button class="primary" data-act="peer-add">Add</button>`)
     + `</div>`;
 
   h += `<div class="set"><h2>Sessions and follow-ups</h2>`
-    + setRow('New sessions start in', 'The permission mode of every session Nizam starts: ＋ New, follow-ups, routines, the menu bar, and agents woken from your phone. New session with options… can pick another for one session.',
-             `<select data-set="permission_mode">${opts(T.modes.map(m => [m, MODE_LABEL[m] || m]), T.permission_mode)}</select>`)
+    + setRow('New sessions start in', 'The permission mode of every session Nizam starts or wakes from this Mac: ＋ New, follow-ups, the menu bar, agents woken from your phone or the board, and agents another agent wakes to talk, here or on your other Macs. New session with options… can pick another for one session.',
+             `<select data-set="start_mode">${opts(A.modes.map(m => [m, MODE_LABEL[m] || m]), A.start_mode)}</select>`)
     + setRow('New sessions open in', A.launcher === 'Claude'
                ? 'Where ＋ New, Start session and follow-ups open. The Claude app opens on the folder with the task typed in; pick the permission mode there and send it.'
                : 'Where ＋ New, Start session and follow-ups open.',
@@ -1153,6 +1155,12 @@ function renderSettings() {
   d.innerHTML = h;
 
   $('#back').addEventListener('click', closeSettings);
+  d.querySelectorAll('[data-peer-mode]').forEach(el => el.addEventListener('change', async () => {
+    const r = await api('/api/settings/peer-mode', {peer: el.dataset.peerMode, mode: el.value});
+    if (r && r.error) toast(r.error);
+    if (r && r.settings) { SET = r.settings; _setKey = JSON.stringify(SET); }
+    renderSettings();
+  }));
   d.querySelectorAll('[data-set]').forEach(el => el.addEventListener('change', () =>
     saveSetting(el.dataset.set, el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(el.value) : el.value)));
   d.querySelectorAll('[data-native]').forEach(el => el.addEventListener('change', () => {

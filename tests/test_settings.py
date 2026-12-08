@@ -30,6 +30,7 @@ class Case(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp()).resolve()
         self.login = False
         for p in (mock.patch.object(state, "STATE_FILE", self.tmp / "state.json"),
+                  mock.patch.object(S, "STATE_FILE", self.tmp / "state.json"),
                   mock.patch.object(T, "CONFIG_FILE", self.tmp / "telegram.json"),
                   mock.patch.object(T, "NIZAM_DIR", self.tmp),
                   mock.patch.object(S, "login_enabled", lambda: self.login),
@@ -66,25 +67,41 @@ class Settings(Case):
     def test_changes_land_where_their_owners_keep_them(self):
         T.save_config({"token": "TOKEN", "bot": "nizam_bot", "users": [1]})
         S.apply(self.board, {"launcher": "Ghostty", "followup_hour": "8pm", "login": True,
-                             "notify": "away", "away_minutes": "10", "idle_hours": 0, "permission_mode": "plan"})
-        self.assertEqual((self.board.persist.data["prefs"]["launcher"], self.board.persist.data["prefs"]["followup_hour"]),
-                         ("Ghostty", "20:00"))
+                             "notify": "away", "away_minutes": "10", "idle_hours": 0, "start_mode": "plan"})
+        self.assertEqual(tuple(self.board.persist.data["prefs"][k] for k in ("launcher", "followup_hour", "start_mode")),
+                         ("Ghostty", "20:00", "plan"))
         self.assertTrue(self.login)
         cfg = T.load_config()
-        self.assertEqual((cfg["notify"], cfg["away_minutes"], cfg["idle_hours"], cfg["permission_mode"], cfg["token"]),
-                         ("away", 10, 0, "plan", "TOKEN"))
+        self.assertEqual((cfg["notify"], cfg["away_minutes"], cfg["idle_hours"], cfg["token"]),
+                         ("away", 10, 0, "TOKEN"))
         self.assertEqual(S.read(self.board)["telegram"]["paired"], 1)
 
     def test_bad_values_are_refused(self):
-        for change in ({"launcher": "Hyper"}, {"followup_hour": "teatime"}, {"permission_mode": "yolo"},
+        for change in ({"launcher": "Hyper"}, {"followup_hour": "teatime"}, {"start_mode": "yolo"},
                        {"idle_hours": -1}, {"nope": 1}):
             with self.subTest(change=change):
                 self.assertRaises(ValueError, S.apply, self.board, change)
 
-    def test_messaging_needs_the_bot_but_waking_does_not(self):
+    def test_messaging_needs_the_bot_but_the_start_mode_does_not(self):
         self.assertRaisesRegex(ValueError, "Connect the Telegram bot", S.apply, self.board, {"notify": "always"})
-        S.apply(self.board, {"permission_mode": "default"})
-        self.assertEqual(T.load_config(), {"permission_mode": "default"})
+        S.apply(self.board, {"start_mode": "default"})
+        self.assertFalse(T.CONFIG_FILE.exists())
+        self.assertEqual((S.start_mode(), S.read(self.board)["app"]["start_mode"]), ("default", "default"))
+
+    def test_the_start_mode_falls_back_to_where_older_versions_kept_it(self):
+        self.assertEqual(S.start_mode(), "acceptEdits")
+        T.save_config({"permission_mode": "auto"})
+        self.assertEqual(S.start_mode(), "auto")
+        T.save_config({"token": "TOKEN", "users": [1], "permission_mode": "plan"})
+        T.disconnect()
+        self.assertEqual((T.load_config(), S.start_mode()), ({"permission_mode": "plan"}, "plan"))
+        S.apply(self.board, {"start_mode": "default"})
+        self.assertEqual(S.start_mode(), "default")
+
+    def test_a_mode_another_mac_passes_along_wins_unless_it_is_unknown(self):
+        S.apply(self.board, {"start_mode": "plan"})
+        self.assertEqual((S.mode_or_mine("auto"), S.mode_or_mine("bypassPermissions"), S.mode_or_mine(None)),
+                         ("auto", "plan", "plan"))
 
     def test_phone_reach_is_on_until_turned_off(self):
         prefs = self.board.persist.data["prefs"]

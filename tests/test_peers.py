@@ -321,6 +321,9 @@ class Routes(unittest.TestCase):
         self.assertEqual((status, r["ok"], r["already"]), (200, True, False))
         self.assertEqual((wake.call_args.args[0], wake.call_args.kwargs["task"]), (desk, "talk-@growth"))
         self.assertIn("(/talk>", wake.call_args.kwargs["prompt"])
+        with mock.patch.object(remote, "wake", return_value={}) as wake:
+            self.peer_post("talk", {"from": "growth", "root": str(desk), "topic": "x", "mode": "auto"})
+        self.assertEqual(wake.call_args.args[2], "auto")
         with mock.patch.object(remote, "wake", side_effect=remote.WakeError("did not connect")):
             self.assertEqual(self.peer_post("talk", {"from": "growth", "root": str(desk), "topic": "x"}),
                              (400, {"error": "did not connect"}))
