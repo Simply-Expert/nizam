@@ -60,7 +60,7 @@ def run_app(port: int, detach: bool = False) -> int:
     if not ensure_venv():
         return 1
     exe = app_bundle(VENV_PY)
-    argv = [str(exe or VENV_PY), "-m", "nizam", "app", "--port", str(port)]
+    argv = [str(exe or VENV_PY), "-m", "nizam", "app", "--foreground", "--port", str(port)]
     env = clean_env()
     if exe:
         # How a venv's own launcher points the interpreter at the venv; Python unsets it on start.
@@ -575,7 +575,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = sub.add_parser("app", help="run the menu-bar app (server included)")
     ap.add_argument("--port", type=int, default=7331)
     ap.add_argument("--quit", action="store_true", help="quit the running menu-bar app")
-    ap.add_argument("--detach", action="store_true", help="run in the background, surviving the terminal")
+    ap.add_argument("--detach", action="store_true", help="run in the background, surviving the terminal "
+                                                          "(the default when started from a terminal)")
+    ap.add_argument("--foreground", action="store_true", help="stay attached to this terminal")
     ap.add_argument("--restart", action="store_true",
                     help="quit the running menu-bar app, then start it again detached")
     rn = sub.add_parser("run", help="run one routine now, headless")
@@ -626,7 +628,13 @@ def main(argv: list[str] | None = None) -> int:
                 print("the running menu-bar app did not quit in time", file=sys.stderr)
                 return 1
         ensure_dirs()
-        return run_app(a.port, detach=a.detach or a.restart)
+        # launchd and the detached child have no terminal, so they run the app themselves.
+        background = not a.foreground and (a.detach or a.restart or sys.stdin.isatty())
+        from .launch import app_running
+        if background and app_running():
+            print("Nizam is already running in the menu bar.")
+            return 0
+        return run_app(a.port, detach=background)
     if a.cmd == "run":
         from .runner import run
         return run(a.file, scheduled=a.scheduled)

@@ -409,10 +409,10 @@ token with another tool, such as Claude Code's Telegram channel plugin, makes th
 ## Commands
 
 ```
-nizam app             menu bar + badge + server in one process
-nizam app --quit      stop it
-nizam app --detach    same, in the background; survives closing the terminal
-nizam app --restart   stop it, wait for it to exit, start it again detached
+nizam app               menu bar + badge + server in one process, in the background; survives closing the terminal
+nizam app --quit        stop it
+nizam app --foreground  same, attached to this terminal
+nizam app --restart     stop it, wait for it to exit, start it again in the background
 nizam serve [--open]  server only, for the browser
 nizam open            open the board in the browser
 nizam install         install hooks + build the venv
