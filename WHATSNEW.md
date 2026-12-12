@@ -2,6 +2,17 @@
 
 The newest release is at the top.
 
+## 0.6.8 · 12 Dec 2026
+
+- **`nizam app` typed in a terminal now starts Nizam in the background**, so closing the terminal no
+  longer quits it, and launchd brings it back if it crashes. `nizam app --foreground` keeps it
+  attached to the terminal, as before. If Nizam is already running, it says so.
+- **Routines find Node from nvm.** Your nvm default version is added to a routine's PATH, and the
+  login-shell PATH lookup is tried a second time when it comes back empty, as it sometimes does
+  right after the Mac wakes.
+- **Shift+Enter and Option+Enter add a new line in sessions Nizam starts in the background**,
+  instead of sending the message, and links printed there keep their target.
+
 ## 0.6.7 · 8 Dec 2026
 
 - **Every Mac says which mode its sessions start in.** *New sessions start in* in Settings is now
