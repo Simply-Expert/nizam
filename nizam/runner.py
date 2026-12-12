@@ -48,14 +48,24 @@ def login_path() -> str:
     """launchd hands jobs a bare PATH; ask the user's login shell for the real one."""
     extra = [str(Path.home() / ".local/bin"), *(str(d) for p in providers.active() for d in p.cli_dirs),
              "/opt/homebrew/bin", "/usr/local/bin"]
-    found = ""
+    nvm_default = Path.home() / ".nvm/alias/default"
     try:
-        out = subprocess.run([os.environ.get("SHELL") or "/bin/zsh", "-ilc", 'echo "__NIZAM__${PATH}__NIZAM__"'],
-                             capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL,
-                             env=clean_env()).stdout
-        found = out.split("__NIZAM__")[1] if out.count("__NIZAM__") >= 2 else ""
-    except (OSError, subprocess.SubprocessError):
+        ver = nvm_default.read_text().strip()
+        extra.append(str(Path.home() / f".nvm/versions/node/v{ver.lstrip('v')}/bin"))
+    except OSError:
         pass
+    found = ""
+    # The probe occasionally comes back empty (seen right after wake); one retry covers it.
+    for _ in range(2):
+        try:
+            out = subprocess.run([os.environ.get("SHELL") or "/bin/zsh", "-ilc", 'echo "__NIZAM__${PATH}__NIZAM__"'],
+                                 capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL,
+                                 env=clean_env()).stdout
+            found = out.split("__NIZAM__")[1] if out.count("__NIZAM__") >= 2 else ""
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if found:
+            break
     seen: list[str] = []
     for p in (found.split(":") + os.environ.get("PATH", "").split(":") + extra):
         if p and p not in seen:
