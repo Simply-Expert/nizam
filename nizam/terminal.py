@@ -400,7 +400,11 @@ def _tmux_new(name: str, shell_cmd: str, cwd: str | None) -> bool:
     if not exe or tmux_has(name):
         return False
     r = subprocess.run([exe, "-L", TMUX_SOCKET, "new-session", "-d", "-s", name, "-x", "200", "-y", "50",
-                        "-c", cwd or str(Path.home()), "/bin/zsh", "-lic", f"{shell_cmd}; exec /bin/zsh -l"],
+                        "-c", cwd or str(Path.home()), "/bin/zsh", "-lic", f"{shell_cmd}; exec /bin/zsh -l",
+                        # extkeys: else Option/Shift+Enter reach claude as a bare Enter; hyperlinks: else links lose their target.
+                        ";", "set", "-s", "extended-keys", "on",
+                        ";", "set", "-s", "extended-keys-format", "csi-u",
+                        ";", "set", "-s", "terminal-features[90]", "xterm*:extkeys:hyperlinks"],
                        env=clean_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
     return r.returncode == 0
 
