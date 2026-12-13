@@ -50,14 +50,17 @@ jobs:
           $agent = "$HOME\agent-e2e"
           New-Item -ItemType Directory -Force $agent | Out-Null
           Set-Content "$agent\CLAUDE.md" "e2e agent"
+          # Built from code points: Windows PowerShell reads this script as ANSI.
+          $text = "Done: caf$([char]0xE9) $([char]0x2713)"
           $event = @{ session_id = "11111111-2222-3333-4444-555555555555"; cwd = $agent; hook_event_name = "Stop";
-                      last_assistant_message = "Done: café ✓" } | ConvertTo-Json -Compress
+                      last_assistant_message = $text } | ConvertTo-Json -Compress
           $bash = Join-Path (Split-Path (Split-Path (Get-Command git).Source)) "bin\bash.exe"
           [IO.File]::WriteAllText("$env:RUNNER_TEMP\event.json", $event, (New-Object Text.UTF8Encoding $false))
           & $bash -c "$cmd < '$($env:RUNNER_TEMP -replace '\\','/')/event.json'"
           $last = Get-Content "$HOME\.nizam\events.jsonl" -Encoding UTF8 | Select-Object -Last 1
           "last event: $last"
-          if ($last -notmatch 'café ✓') { throw "the event did not arrive intact" }
+          $got = (ConvertFrom-Json $last).last_assistant_message
+          if ($got -ne $text) { throw "the event did not arrive intact: $got" }
 
       - name: A routine is scheduled in Task Scheduler and runs from it
         run: |
