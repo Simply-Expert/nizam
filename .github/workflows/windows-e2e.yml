@@ -5,6 +5,17 @@ on:
   workflow_dispatch:
 
 jobs:
+  unit:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python -m pip install pytest
+      - run: python -X utf8 -m pytest -q -p no:cacheprovider --tb=short
+
   e2e:
     runs-on: windows-latest
     timeout-minutes: 25
@@ -114,13 +125,6 @@ jobs:
           nizam uninstall
           $left = schtasks /Query /FO CSV /NH | Select-String '\\Nizam\\'
           if ($left) { throw "tasks left: $left" }
-
-      - name: Full test suite (macOS-shaped tests may fail here; this shows which)
-        if: always()
-        continue-on-error: true
-        run: |
-          python -m pip install -q pytest
-          python -X utf8 -m pytest -q -p no:cacheprovider --tb=line -rf 2>&1 | Select-String -Pattern '^(FAILED|ERROR|[0-9]+ (passed|failed))|Error:'
 
       - name: Nizam logs
         if: always()
