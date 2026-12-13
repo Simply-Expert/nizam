@@ -212,8 +212,9 @@ def doctor() -> int:
         ok &= fine
     from . import peers, routines
     issues = routines.audit()
-    print(f"this Mac's name to agents on your other Macs: {peers.my_name()}"
-          + (" (give it a name of its own in System Settings, General, About)" if peers.my_name() == "mac" else ""))
+    if not osdep.WINDOWS:
+        print(f"this Mac's name to agents on your other Macs: {peers.my_name()}"
+              + (" (give it a name of its own in System Settings, General, About)" if peers.my_name() == "mac" else ""))
     print(f"routine schedules: {len(routines.installed())} installed, {len(issues)} out of step")
     for i in issues:
         print("  !", i)

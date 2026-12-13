@@ -1,6 +1,7 @@
 """A fake ~/.claude and ~/.nizam on disk, in the formats Claude Code really writes."""
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -78,7 +79,7 @@ def notification(task_id: str, ts: float, cwd: str, status: str | None = "comple
 
 
 def write_transcript(home: Path, sid: str, cwd: str, entries: list, mtime: float | None = None) -> Path:
-    d = home / ".claude" / "projects" / cwd.replace("/", "-")
+    d = home / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", cwd)
     d.mkdir(parents=True, exist_ok=True)
     path = d / f"{sid}.jsonl"
     path.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8")

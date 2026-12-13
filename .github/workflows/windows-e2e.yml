@@ -29,7 +29,7 @@ jobs:
           "$HOME\.local\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 
       - name: nizam doctor
-        run: nizam doctor; "exit $LASTEXITCODE (claude is not installed here, so a failure is expected)"
+        run: nizam doctor; "exit $LASTEXITCODE (claude is not installed here, so a failure is expected)"; exit 0
 
       - name: The app serves the board
         run: |
