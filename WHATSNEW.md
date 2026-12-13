@@ -2,6 +2,17 @@
 
 The newest release is at the top.
 
+## 0.7.0 · 13 Dec 2026
+
+- **Nizam runs on Windows.** In PowerShell, `irm https://raw.githubusercontent.com/Simply-Expert/nizam/main/install.ps1 | iex`
+  installs it. You need Git for Windows and Python 3.10 or newer from python.org, not the Microsoft
+  Store build. The board opens in your browser, and Windows notifications stand in for the menu bar.
+  Routines run from Task Scheduler, Nizam starts when you sign in, and sessions open in a new
+  terminal window. Not on Windows yet: the menu bar badge, background tmux sessions and
+  *Other Macs*.
+- **Installing Nizam before Claude Code works.** `nizam install` used to stop with an error when
+  `~/.claude` did not exist yet; now it creates it.
+
 ## 0.6.8 · 12 Dec 2026
 
 - **`nizam app` typed in a terminal now starts Nizam in the background**, so closing the terminal no

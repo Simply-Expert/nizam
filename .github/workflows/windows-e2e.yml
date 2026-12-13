@@ -1,21 +1,11 @@
 name: windows end-to-end
 on:
   push:
-    branches: ["windows-*"]
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 jobs:
-  unit:
-    runs-on: windows-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
-      - run: python -m pip install pytest
-      - run: python -X utf8 -m pytest -q -p no:cacheprovider --tb=short
-
   e2e:
     runs-on: windows-latest
     timeout-minutes: 25
@@ -33,9 +23,11 @@ jobs:
       - name: Install with install.ps1
         env:
           NIZAM_REPO: ${{ github.workspace }}
-          NIZAM_REF: ${{ github.ref_name }}
+          NIZAM_REF: under-test
           NIZAM_LOGIN: y
         run: |
+          # A PR checks out a merge commit, which no branch names.
+          git checkout -q -B under-test
           .\install.ps1
           "$HOME\.local\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 

@@ -28,4 +28,4 @@ jobs:
       - run: python -m pip install pytest
       - run: python -X utf8 -c "import nizam.cli, nizam.server, nizam.winapp, nizam.runner, nizam.telegram"
       - run: python -m nizam --help
-      - run: python -X utf8 -m pytest -q tests/test_windows.py
+      - run: python -X utf8 -m pytest -q -p no:cacheprovider
