@@ -78,12 +78,12 @@ jobs:
           schtasks /Run /TN $task
           $runs = "$HOME\.nizam\routines\runs.jsonl"
           foreach ($i in 1..60) {
-            if ((Test-Path $runs) -and (Get-Content $runs | Select-String '"trigger": "schedule"' | Select-String '"status": "complete"')) { break }
+            if ((Test-Path $runs) -and (Get-Content $runs | Select-String '"trigger": "schedule"' | Select-String '"status": "completed"')) { break }
             Start-Sleep 2
           }
           Get-Content $runs -ErrorAction SilentlyContinue
           Get-Content "$HOME\.nizam\routines\runner.log" -ErrorAction SilentlyContinue
-          if (-not (Get-Content $runs | Select-String '"status": "complete"')) { throw "the scheduled run did not complete" }
+          if (-not (Get-Content $runs | Select-String '"status": "completed"')) { throw "the scheduled run did not complete" }
 
       - name: The board shows the routine
         run: |
