@@ -85,12 +85,20 @@ jobs:
           Get-Content "$HOME\.nizam\routines\runner.log" -ErrorAction SilentlyContinue
           if (-not (Get-Content $runs | Select-String '"status": "completed"')) { throw "the scheduled run did not complete" }
 
-      - name: The board shows the routine
+      - name: A Claude transcript puts the agent, its session and its routine on the board
         run: |
-          $b = Invoke-RestMethod http://127.0.0.1:7331/api/board
+          python -c "import sys, time; sys.path.insert(0, 'tests'); import fixtures as fx; from pathlib import Path; h = Path.home(); a = str(h / 'agent-e2e'); t = time.time(); fx.write_transcript(h, '11111111-2222-3333-4444-555555555555', a, [fx.user('Write the digest', t - 60, a), fx.assistant('Done.', t - 30, a)])"
+          foreach ($i in 1..20) {
+            $b = Invoke-RestMethod http://127.0.0.1:7331/api/board
+            if ($b.routines | Where-Object name -eq 'hello') { break }
+            Start-Sleep 1
+          }
+          $b.agents | Select-Object root, display_name | Format-Table
+          $b.sessions | Select-Object id, title, bucket, cwd | Format-Table
           $r = $b.routines | Where-Object name -eq 'hello'
           $r | ConvertTo-Json -Depth 4
           if (-not $r) { throw "routine not on the board" }
+          if (-not ($b.sessions | Where-Object id -eq '11111111-2222-3333-4444-555555555555')) { throw "session not on the board" }
 
       - name: Start at login off, and the app quits
         run: |
