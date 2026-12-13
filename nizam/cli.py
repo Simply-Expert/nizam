@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import providers
+from . import osdep, providers
 from .paths import EVENTS_FILE, PORT_FILE, NIZAM_DIR, ensure_dirs
 
 def _python() -> str:
@@ -38,6 +38,8 @@ def _seed_python() -> str | None:
 
 
 def ensure_venv() -> bool:
+    if osdep.WINDOWS:
+        return True   # the Windows app is the board in the browser: no PyObjC to install
     if _venv_has("AppKit, WebKit, UserNotifications, ApplicationServices"):
         return True
     if _venv_ok():
@@ -54,7 +56,37 @@ def ensure_venv() -> bool:
     return _venv_ok()
 
 
-def run_app(port: int, detach: bool = False) -> int:
+def _open_board_when_up(port: int, wait: float = 15.0) -> None:
+    import urllib.request
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/api/board", timeout=2).close()
+            break
+        except OSError:
+            time.sleep(0.3)
+    osdep.open_url(f"http://127.0.0.1:{port}/")
+
+
+def _run_windows_app(port: int, detach: bool, open_board: bool = False) -> int:
+    from .terminal import clean_env
+    if not detach:
+        from .winapp import run
+        return run(port)
+    # A console with no window: the app and every console tool it runs stay out of sight.
+    log = open(NIZAM_DIR / "app.log", "ab")
+    subprocess.Popen([osdep.python_exe(), "-X", "utf8", "-m", "nizam", "app", "--foreground", "--port", str(port)],
+                     env=clean_env(), cwd=str(Path(__file__).resolve().parents[1]), stdin=subprocess.DEVNULL,
+                     stdout=log, stderr=log, close_fds=True, **osdep.BACKGROUND)
+    print("Nizam started in the background; log:", NIZAM_DIR / "app.log")
+    if open_board:
+        _open_board_when_up(port)
+    return 0
+
+
+def run_app(port: int, detach: bool = False, open_board: bool = False) -> int:
+    if osdep.WINDOWS:
+        return _run_windows_app(port, detach, open_board)
     from .launch import app_bundle, start_with_launchd
     from .terminal import clean_env
     if not ensure_venv():
@@ -115,7 +147,7 @@ def uninstall_hooks() -> None:
     from .routines import remove_all
     n = remove_all()
     if n:
-        print(f"✓ {n} routine schedule(s) removed from launchd; the routine files are untouched")
+        print(f"✓ {n} routine schedule(s) removed; the routine files are untouched")
 
 
 def update_cmd(check_only: bool) -> int:
@@ -150,7 +182,7 @@ def start_update() -> subprocess.Popen:
     from .update import SRC
     log = open(NIZAM_DIR / "update.log", "ab")
     return subprocess.Popen([_seed_python() or _python(), "-m", "nizam", "update"], env=clean_env(), cwd=str(SRC),
-                            stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, close_fds=True)
+                            stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True, **osdep.BACKGROUND)
 
 
 def _version_line() -> str:
@@ -560,7 +592,32 @@ def followups_cmd(action: str, when: list[str]) -> int:
     return 0
 
 
+def _utf8_rerun(argv: list[str] | None) -> int:
+    """Windows reads and writes files in the ANSI code page unless Python runs in UTF-8 mode;
+    Claude's transcripts and Nizam's own files are UTF-8."""
+    # Only the child's import path: an environment change would reach every session Nizam starts.
+    root = str(Path(__file__).resolve().parents[1])
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, (root, os.environ.get("PYTHONPATH"))))}
+    return subprocess.run([sys.executable, "-X", "utf8", "-m", "nizam",
+                           *(sys.argv[1:] if argv is None else argv)], env=env).returncode
+
+
+def _quiet_stdio(argv: list[str]) -> None:
+    """pythonw (the login item, scheduled routines) has no stdout: print would fail, so log instead."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    from .routines import RUNNER_LOG
+    log = RUNNER_LOG if argv[:1] == ["run"] else NIZAM_DIR / "app.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    sys.stdout = sys.stderr = open(log, "a", encoding="utf-8", buffering=1)
+
+
 def main(argv: list[str] | None = None) -> int:
+    if osdep.WINDOWS:
+        if not sys.flags.utf8_mode:
+            return _utf8_rerun(argv)
+        ensure_dirs()
+        _quiet_stdio(sys.argv[1:] if argv is None else argv)
     p = argparse.ArgumentParser(prog="nizam")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve", help="run the local server")
@@ -629,12 +686,16 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
         ensure_dirs()
         # launchd and the detached child have no terminal, so they run the app themselves.
-        background = not a.foreground and (a.detach or a.restart or sys.stdin.isatty())
+        background = not a.foreground and (a.detach or a.restart or bool(sys.stdin and sys.stdin.isatty()))
         from .launch import app_running
+        # Windows has no menu bar to find it in, so a plain `nizam app` there opens the board.
+        open_board = osdep.WINDOWS and not (a.detach or a.restart)
         if background and app_running():
-            print("Nizam is already running in the menu bar.")
+            print("Nizam is already running" + ("." if osdep.WINDOWS else " in the menu bar."))
+            if open_board:
+                _open_board_when_up(a.port, 0)
             return 0
-        return run_app(a.port, detach=background)
+        return run_app(a.port, detach=background, open_board=open_board)
     if a.cmd == "run":
         from .runner import run
         return run(a.file, scheduled=a.scheduled)
@@ -666,13 +727,16 @@ def main(argv: list[str] | None = None) -> int:
         from .terminal import clean_env
         if len(clean_env()) != len(os.environ):
             # Re-exec so nothing spawned later inherits an agent session's markers.
+            if osdep.WINDOWS:   # execve there starts a new process and returns to the shell at once
+                return subprocess.run([sys.executable, "-X", "utf8", "-m", "nizam", *sys.argv[1:]],
+                                      env=clean_env()).returncode
             os.execve(sys.executable, [sys.executable, "-m", "nizam", *sys.argv[1:]], clean_env())
         from .server import serve
         serve(a.port, a.open)
         return 0
     if a.cmd == "open":
         port = PORT_FILE.read_text().strip() if PORT_FILE.exists() else "7331"
-        subprocess.Popen(["open", f"http://127.0.0.1:{port}/"])
+        osdep.open_url(f"http://127.0.0.1:{port}/")
         return 0
     if a.cmd == "install":
         install_hooks(); install_skill(); ensure_venv(); return 0

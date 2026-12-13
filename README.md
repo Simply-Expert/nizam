@@ -11,7 +11,8 @@ working, and which has finished and is waiting for your reply.
 
 <p>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue.svg" /></a>
-  <img alt="macOS only" src="https://img.shields.io/badge/macOS-13%2B-lightgrey?logo=apple" />
+  <img alt="macOS" src="https://img.shields.io/badge/macOS-13%2B-lightgrey?logo=apple" />
+  <img alt="Windows" src="https://img.shields.io/badge/Windows-10%2B-lightgrey?logo=windows" />
   <img alt="Python" src="https://img.shields.io/badge/Python-3.10%2B-blue?logo=python&logoColor=white" />
   <img alt="Claude Code" src="https://img.shields.io/badge/Claude%20Code-2.1.158%2B-orange" />
 </p>
@@ -80,6 +81,31 @@ bin/nizam install      # hooks + venv
 bin/nizam app          # menu bar + floating badge + local server
 bin/nizam login on     # start at login
 ```
+
+### On Windows
+
+In PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/Simply-Expert/nizam/main/install.ps1 | iex
+```
+
+It needs Git for Windows (Claude Code needs it too) and Python 3.10+ from python.org or `winget install
+Python.Python.3.13`, not the Microsoft Store one. It clones to `~\.nizam\src`, installs the same hooks, puts a
+`nizam` command in `~\.local\bin` and opens the board in your browser. Nearly everything works the same:
+sessions, areas, follow-ups, requests, routines, the phone bot and the morning sweep. Routines run from Task
+Scheduler (in a *Nizam* folder) instead of launchd, start at login is an entry under your user's Run key,
+and notifications are Windows toasts that you turn on in the board's Settings.
+
+What differs on Windows:
+
+- There is no menu bar or floating badge: the board lives in the browser (`nizam open`).
+- New and resumed sessions open in a new console window, which is Windows Terminal where that is your
+  default terminal. *Jump to* raises the window a session runs in but cannot pick its tab.
+- *Other Macs* (seeing another computer's board over SSH and tmux) is off.
+- Task sessions you start from the phone need a terminal Nizam cannot give them headless on Windows, so
+  only `/wake` (the agent's own remote server) works from Telegram.
+- A routine's `command:` runs in Git Bash when it is installed, else in `cmd`.
 
 ## First five minutes
 
@@ -457,6 +483,9 @@ nizam update --check  only say whether a newer release exists
 
 macOS 13+, Python 3.10+ able to create a venv (Homebrew or Xcode command-line tools),
 Claude Code 2.1.158 or newer. No third-party Python packages outside the venv.
+
+Windows 10 or 11, Python 3.10+, Git for Windows, Claude Code 2.1.158 or newer. No third-party Python
+packages at all.
 
 ## Lineage
 

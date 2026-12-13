@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import __version__, peers, reminders, sweep, telegram, terminal, update
+from . import __version__, osdep, peers, reminders, sweep, telegram, terminal, update
 from .followups import default_hour
 from .launch import app_running, login_enabled, set_login
 from .paths import STATE_FILE
@@ -42,6 +42,7 @@ def read(board) -> dict:
     info = update.poll()
     return {
         "app": {"version": __version__, "running": app_running(), "login": login_enabled(),
+                "platform": "windows" if osdep.WINDOWS else "mac",
                 "badge": bool(prefs.get("badge", True)), "board_pinned": bool(prefs.get("board_pinned")),
                 "notifications": bool(prefs.get("notifications")),
                 "launcher": prefs.get("launcher", "Terminal"), "launchers": list(terminal.LAUNCHERS),
@@ -112,6 +113,11 @@ def apply(board, changes: dict) -> None:
             if v not in terminal.TERMINALS:
                 raise ValueError(f"Unknown terminal: {v}")
             board.persist.set_pref("terminal", v)
+        elif k == "notifications" and osdep.WINDOWS:
+            # On a Mac the menu bar app turns these on, once macOS has asked the user.
+            if not isinstance(v, bool):
+                raise ValueError("Notifications are on or off")
+            board.persist.set_pref("notifications", v)
         elif k == "remote_control":
             if not isinstance(v, bool):
                 raise ValueError("Reachable from your phone is on or off")

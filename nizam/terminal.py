@@ -13,13 +13,14 @@ import time
 import uuid
 from pathlib import Path
 
-from . import providers
+from . import osdep, providers
 
 _KNOWN_TERMINALS = (("Terminal.app", "Terminal"), ("iTerm", "iTerm"), ("Ghostty", "Ghostty"),
                     ("Alacritty", "Alacritty"), ("WezTerm", "WezTerm"), ("kitty", "kitty"),
                     ("Hyper", "Hyper"), ("Tabby", "Tabby"), ("Warp", "Warp"))
-_DETACHED = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
-             "stderr": subprocess.DEVNULL, "start_new_session": True, "close_fds": True}
+_DETACHED = osdep.DETACHED
+# Windows: what a Claude session's parents are called when it runs in a console, not the Claude app.
+_WIN_DESKTOP = "claude.exe"
 
 
 def clean_env() -> dict[str, str]:
@@ -41,6 +42,8 @@ def session_host(pid: int) -> dict:
     """{'kind': 'terminal', 'tty': 'ttys001', 'app': 'Terminal'} or {'kind': 'desktop'}.
     The controlling tty is the reliable signal; a session's own record of
     its entrypoint can say desktop even for terminal launches."""
+    if osdep.WINDOWS:
+        return _win_session_host(pid)
     tty = _ps(pid, "tty=")
     if tty in ("", "?", "??"):
         return {"kind": "desktop", "pid": pid}
@@ -61,6 +64,16 @@ def session_host(pid: int) -> dict:
             break
         cur = ppid
     return {"kind": "terminal", "pid": pid, "tty": tty, "app": app}
+
+
+def _win_session_host(pid: int) -> dict:
+    """No ttys on Windows: a session whose parent is the Claude app runs there, anything else in a console."""
+    chain = osdep.ancestors(pid, 4)
+    if not chain:
+        return {"kind": "desktop", "pid": pid}
+    if any(name.lower() == _WIN_DESKTOP for _, name in chain[1:]):
+        return {"kind": "desktop", "pid": pid}
+    return {"kind": "terminal", "pid": pid, "tty": "", "app": None, "chain": [p for p, _ in chain]}
 
 
 def _osascript(*lines: str) -> str:
@@ -289,15 +302,18 @@ def close_session(pid: int) -> bool:
     if app == "Ghostty" and _TTY.match(tty):
         ghostty = _ghostty_ids.pop((pid, tty), None) or _ghostty_terminal(tty)
     try:
-        os.kill(pid, signal.SIGTERM)
+        osdep.terminate(pid)
     except ProcessLookupError:
         pass
     except PermissionError:
         return False
+    except OSError:   # Windows: gone between the check and the kill
+        pass
+    alive = osdep.pid_alive if osdep.WINDOWS else (lambda p: bool(_ps(p, "pid=")))
     deadline = time.time() + 5.0
-    while _ps(pid, "pid=") and time.time() < deadline:
+    while alive(pid) and time.time() < deadline:
         time.sleep(0.2)
-    if _ps(pid, "pid="):
+    if alive(pid):
         return False
     if app == "Terminal":
         _close_terminal_tab(tty)
@@ -312,7 +328,7 @@ def open_in_desktop(session_id: str, provider: str | None = None) -> bool:
     url = providers.get(provider).desktop_url(session_id) if _SAFE_ID.match(session_id) else None
     if not url:
         return False
-    subprocess.Popen(["open", url], env=clean_env(), **_DETACHED)
+    osdep.open_url(url, clean_env())
     return True
 
 
@@ -323,10 +339,12 @@ def focus(pid: int, cwd: str = "", titles: list[str] | None = None, provider: st
         if open_in_desktop(session_id, provider):
             return True
         app = providers.get(provider).desktop_app
-        if not app:
+        if not app or osdep.WINDOWS:
             return False
         subprocess.Popen(["open", "-a", app], env=clean_env(), **_DETACHED)
         return True
+    if osdep.WINDOWS:
+        return osdep.raise_window(host.get("chain") or [pid], titles or [])
     app = host.get("app")
     if app == "Terminal" and focus_terminal_tab(host["tty"]):
         return True
@@ -362,7 +380,8 @@ end tell"""
 
 
 DESKTOP = "Claude"
-TERMINALS = ("Terminal", "Ghostty")
+# On Windows "Terminal" is a new console window: Windows Terminal wherever it is the default terminal.
+TERMINALS = ("Terminal",) if osdep.WINDOWS else ("Terminal", "Ghostty")
 LAUNCHERS = (*TERMINALS, DESKTOP)
 # For another Mac: sessions run detached in tmux and that Mac attaches over SSH.
 TMUX = "tmux"
@@ -411,6 +430,8 @@ def _tmux_new(name: str, shell_cmd: str, cwd: str | None) -> bool:
 
 def has_display() -> bool:
     """Whether a window can be drawn now; with the lid shut and no screen, a new terminal shows only an error."""
+    if osdep.WINDOWS:
+        return True
     try:
         cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
         count = ctypes.c_uint32(0)
@@ -430,10 +451,40 @@ def terminal_for(prefs: dict) -> str:
     return launcher if launcher in TERMINALS else prefs.get("terminal", "Terminal")
 
 
+def _ps_quote(s: str) -> str:
+    return "'" + s.replace("'", "''") + "'"
+
+
+def _win_console(argv: list[str], cwd: str, paste_only: bool = False) -> bool:
+    """A new console window (Windows Terminal, where it is the default terminal) running argv.
+    The CLI is started directly, never through a shell, so a prompt reaches it exactly as written.
+    With paste_only a PowerShell opens there instead, the command on the clipboard to review and run."""
+    from .runner import login_path
+    if paste_only:
+        line = "& " + " ".join(_ps_quote(a) for a in argv)
+        script = (f"Set-Clipboard -Value {_ps_quote(line)}; "
+                  "Write-Host 'The command is on the clipboard: paste it here to run it.'")
+        argv = ["powershell.exe", "-NoExit", "-NoLogo", "-Command", script]
+    else:
+        exe = shutil.which(argv[0], path=login_path())
+        if not exe:
+            return False
+        argv = [*osdep.cli_argv(exe), *argv[1:]]
+    try:
+        # No new process group: that would make the session ignore Ctrl+C.
+        subprocess.Popen(argv, cwd=cwd, env=clean_env(), close_fds=True, creationflags=osdep.CREATE_NEW_CONSOLE)
+    except OSError:
+        return False
+    return True
+
+
 def run_in_new_terminal(shell_cmd: str, paste_only: bool = False, launcher: str = "Terminal",
                         cwd: str | None = None, session_id: str | None = None) -> bool:
     """Open a new terminal window running shell_cmd. With paste_only the
     command is placed in the zsh line buffer for the user to review."""
+    if osdep.WINDOWS:
+        # shell_cmd is the provider's sh-quoted command line; it splits back into the exact argv.
+        return launcher != TMUX and _win_console(shlex.split(shell_cmd), cwd or str(Path.home()), paste_only)
     if launcher == TMUX:
         return bool(session_id) and _tmux_new(tmux_name(session_id), shell_cmd, cwd)
     if launcher == "Ghostty":
@@ -453,8 +504,10 @@ def resume(session_id: str, cwd: str, paste_only: bool = False, launcher: str = 
            provider: str | None = None, remote: str | None = None) -> bool:
     if not _SAFE_ID.match(session_id):
         return False
-    return run_in_new_terminal(f"cd {shlex.quote(cwd)} && {providers.get(provider).resume_command(session_id, remote)}",
-                               paste_only, launcher, cwd, session_id)
+    cmd = providers.get(provider).resume_command(session_id, remote)
+    if osdep.WINDOWS:
+        return run_in_new_terminal(cmd, paste_only, launcher, cwd, session_id)
+    return run_in_new_terminal(f"cd {shlex.quote(cwd)} && {cmd}", paste_only, launcher, cwd, session_id)
 
 
 def open_session(s: dict, launcher: str = "Terminal", paste_only: bool = False, remote: str | None = None) -> bool:
@@ -468,7 +521,7 @@ def open_session(s: dict, launcher: str = "Terminal", paste_only: bool = False, 
         elif focus(s["pid"], s["cwd"], [s.get("auto_title", ""), s["title"]], s["provider"], s["id"]):
             return True
         if s.get("remote_url"):
-            subprocess.Popen(["open", s["remote_url"]], env=clean_env(), **_DETACHED)
+            osdep.open_url(s["remote_url"], clean_env())
             return True
         # Resuming a session that still runs would run it twice.
         return False
@@ -488,7 +541,7 @@ def start(cwd: str, prompt: str = "", permission_mode: str = "acceptEdits",
     if launcher == DESKTOP:
         url = p.desktop_new_url(cwd, prompt)
         if url:
-            subprocess.Popen(["open", url], env=clean_env(), **_DETACHED)
+            osdep.open_url(url, clean_env())
             return None
         launcher = "Terminal"
     sid = str(uuid.uuid4()) if p.takes_session_id else None
@@ -498,11 +551,16 @@ def start(cwd: str, prompt: str = "", permission_mode: str = "acceptEdits",
         if root:
             stamp = time.strftime("%Y%m%d-%H%M%S")
             wt = Path(root).parent / f"{Path(root).name}-{stamp}"
+            if osdep.WINDOWS:
+                made = subprocess.run(["git", "-C", root, "worktree", "add", "-b", f"{p.name}/{stamp}", str(wt)],
+                                      capture_output=True, **osdep.BACKGROUND).returncode == 0
+                return sid if made and run_in_new_terminal(cmd, paste_only, launcher, str(wt), sid) else None
             shell = (f"git -C {shlex.quote(root)} worktree add -b {p.name}/{stamp} {shlex.quote(str(wt))} "
                      f"&& cd {shlex.quote(str(wt))} && {cmd}")
             ok = run_in_new_terminal(shell, paste_only, launcher, str(wt.parent), sid)
             return sid if ok else None
-    ok = run_in_new_terminal(f"cd {shlex.quote(cwd)} && {cmd}", paste_only, launcher, cwd, sid)
+    ok = run_in_new_terminal(cmd if osdep.WINDOWS else f"cd {shlex.quote(cwd)} && {cmd}",
+                             paste_only, launcher, cwd, sid)
     return sid if ok else None
 
 

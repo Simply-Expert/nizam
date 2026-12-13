@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import home, peers, reminders, routines, settings, sweep, telegram, terminal, triage
+from . import home, osdep, peers, reminders, routines, settings, sweep, telegram, terminal, triage
 from .agents import display_path, load_agent
 from .paths import PORT_FILE, ensure_dirs
 from .state import LOOKBACK, Board
@@ -346,9 +346,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"error": "This routine is already running"}, 409)
                 routines.ROUTINES_DIR.mkdir(parents=True, exist_ok=True)
                 with open(routines.RUNNER_LOG, "ab") as log:
-                    subprocess.Popen([sys.executable, "-m", "nizam", "run", r["file"]], cwd=str(routines.SRC_ROOT),
+                    subprocess.Popen([sys.executable, "-X", "utf8", "-m", "nizam", "run", r["file"]], cwd=str(routines.SRC_ROOT),
                                      env=terminal.clean_env(), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                                     start_new_session=True)
+                                     **osdep.BACKGROUND)
             elif parts[2] == "sync":
                 msgs = routines.sync([Path(r["agent"])])
                 b.invalidate()
@@ -489,7 +489,7 @@ def serve(port: int = DEFAULT_PORT, open_browser: bool = False) -> None:
     triage.start(board)
     sweep.start(board)
     if open_browser:
-        threading.Timer(0.5, lambda: subprocess.Popen(["open", f"http://127.0.0.1:{port}/"])).start()
+        threading.Timer(0.5, lambda: osdep.open_url(f"http://127.0.0.1:{port}/")).start()
     print(f"nizam: http://127.0.0.1:{port}/", flush=True)
     try:
         httpd.serve_forever()

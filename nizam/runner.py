@@ -6,12 +6,10 @@ the work was really done.
 """
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
 import shutil
-import signal
 import socket
 import subprocess
 import threading
@@ -20,7 +18,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from . import providers
+from . import osdep, providers
 from . import routines as R
 from .providers.base import Provider
 from .terminal import clean_env
@@ -46,6 +44,8 @@ HEADLESS = (
 
 def login_path() -> str:
     """launchd hands jobs a bare PATH; ask the user's login shell for the real one."""
+    if osdep.WINDOWS:
+        return _windows_path()
     extra = [str(Path.home() / ".local/bin"), *(str(d) for p in providers.active() for d in p.cli_dirs),
              "/opt/homebrew/bin", "/usr/local/bin"]
     nvm_default = Path.home() / ".nvm/alias/default"
@@ -73,25 +73,35 @@ def login_path() -> str:
     return ":".join(seen)
 
 
+def _windows_path() -> str:
+    """Task Scheduler and the app already get the user's PATH; add where claude installs itself."""
+    extra = [str(Path.home() / ".local" / "bin"), *(str(d) for p in providers.active() for d in p.cli_dirs)]
+    if os.environ.get("APPDATA"):
+        extra.append(str(Path(os.environ["APPDATA"]) / "npm"))
+    seen: list[str] = []
+    for p in osdep.path_list(os.environ.get("PATH", "")) + extra:
+        if p not in seen:
+            seen.append(p)
+    return os.pathsep.join(seen)
+
+
 def _lock(path: Path, wait: float):
     path.parent.mkdir(parents=True, exist_ok=True)
     fh = open(path, "w")
     deadline = time.time() + wait
     while True:
-        try:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if osdep.try_lock(fh):
             return fh
-        except OSError:
-            if time.time() >= deadline:
-                fh.close()
-                return None
-            time.sleep(5)
+        if time.time() >= deadline:
+            fh.close()
+            return None
+        time.sleep(5)
 
 
 def _kill(proc: subprocess.Popen) -> None:
-    for sig, grace in ((signal.SIGTERM, 5), (signal.SIGKILL, 5)):
+    for force, grace in ((False, 5), (True, 5)):
         try:
-            os.killpg(proc.pid, sig)
+            osdep.signal_group(proc.pid, force)
         except (ProcessLookupError, PermissionError):
             return
         try:
@@ -110,6 +120,7 @@ def _watch(proc: subprocess.Popen, timeout: int, log: Path, on_line) -> tuple[bo
         # -s holds a closed lid only on AC power; on battery macOS sleeps anyway.
         awake = subprocess.Popen(["caffeinate", "-i", "-s", "-w", str(proc.pid)],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    osdep.keep_awake(True)
 
     def pump() -> None:
         with open(log, "a", encoding="utf-8") as out:
@@ -132,6 +143,7 @@ def _watch(proc: subprocess.Popen, timeout: int, log: Path, on_line) -> tuple[bo
             timed_out = True
             _kill(proc)
     t.join(timeout=10)
+    osdep.keep_awake(False)
     if awake and awake.poll() is None:
         awake.terminate()
     return timed_out, slept
@@ -150,9 +162,9 @@ def _script(r: R.Routine, env: dict, log: Path) -> dict:
         tail.append(line.rstrip())
         del tail[:-40]
 
-    proc = subprocess.Popen(["/bin/sh", "-c", r.command], cwd=str(r.cwd), env=env, stdin=subprocess.DEVNULL,
+    proc = subprocess.Popen(osdep.shell_argv(r.command), cwd=str(r.cwd), env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-                            start_new_session=True)
+                            **osdep.BACKGROUND)
     timed_out, slept = _watch(proc, r.timeout, log, on_line)
     outcome, reason, out = R.parse_outcome("\n".join(tail))
     status = R.decide_status(timed_out, proc.returncode, False, outcome or "complete")
@@ -184,10 +196,11 @@ def _attempt(r: R.Routine, p: Provider, exe: str, env: dict, log: Path) -> dict:
     cmd, prompt = p.headless_command(
         exe, sid, HEADLESS.format(name=r.name),
         f"Current date/time: {datetime.now().astimezone():%Y-%m-%d %H:%M %Z (%A)}\n\n{r.prompt}\n", r.meta)
+    cmd = [*osdep.cli_argv(cmd[0]), *cmd[1:]]
 
     started = time.time()
     proc = subprocess.Popen(cmd, cwd=str(r.cwd), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True)
+                            stderr=subprocess.STDOUT, text=True, errors="replace", **osdep.BACKGROUND)
     assert proc.stdin
     results: list = []
     tail: list[str] = []

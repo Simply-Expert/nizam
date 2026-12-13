@@ -24,7 +24,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-from . import followups as followups_mod, providers, remote, requests as requests_mod
+from . import followups as followups_mod, osdep, providers, remote, requests as requests_mod
 from .launch import PID_FILE, app_running
 from .paths import NIZAM_DIR
 from .requests import ago, load_links
@@ -194,7 +194,7 @@ def _save(path: Path, d: dict) -> None:
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(d, f, indent=1)
-    os.replace(tmp, path)
+    osdep.replace(tmp, path)
 
 
 def load_config() -> dict:
@@ -273,14 +273,8 @@ def stalled_for(now: float | None = None) -> float | None:
 
 
 def idle_secs() -> float | None:
-    """Seconds since the last keyboard or mouse input on this Mac; None when macOS won't say."""
-    try:
-        out = subprocess.run(["ioreg", "-c", "IOHIDSystem", "-d", "4", "-k", "HIDIdleTime"],
-                             capture_output=True, text=True, timeout=5).stdout
-    except (OSError, subprocess.SubprocessError):
-        return None
-    m = re.search(r'"HIDIdleTime" = (\d+)', out)
-    return int(m.group(1)) / 1e9 if m else None
+    """Seconds since the last keyboard or mouse input on this computer; None when the system won't say."""
+    return osdep.idle_secs()
 
 
 def key_of(root: str) -> str:

@@ -14,13 +14,12 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import threading
 import time
 from pathlib import Path
 
-from . import providers, terminal
+from . import osdep, providers, terminal
 from .paths import NIZAM_DIR
 from .runner import login_path
 from .terminal import clean_env
@@ -31,8 +30,7 @@ CONNECT_WAIT = 60
 SESSION_WAIT = 10          # once connected, how long to wait for the session it opens to be linkable
 LOG_CAP = 256 * 1024       # the server redraws its status about twice a second for as long as it runs
 _ANSI = re.compile(r"\x1b\][^\x07]*\x07|\x1b\[[0-9;?]*[A-Za-z]|\x1b[()][A-Z0-9]")
-_DETACHED = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
-             "start_new_session": True, "close_fds": True}
+_DETACHED = osdep.DETACHED
 _lock = threading.Lock()
 _waking: dict[str, threading.Lock] = {}
 
@@ -53,11 +51,20 @@ def _write(d: dict[str, dict]) -> None:
     REMOTE_DIR.mkdir(parents=True, exist_ok=True)
     tmp = AWAKE_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(d, indent=1), encoding="utf-8")
-    os.replace(tmp, AWAKE_FILE)
+    osdep.replace(tmp, AWAKE_FILE)
 
 
 def _running(rec: dict) -> bool:
     # A pid in awake.json can outlive its process and be reused; check it still runs our command.
+    if osdep.WINDOWS:
+        # Windows gives only the exe's name, so that is what must still match.
+        try:
+            info = osdep.proc_info(int(rec["pid"]))
+        except (KeyError, ValueError, TypeError):
+            return False
+        # What was launched: claude.exe, or node.exe when npm installed it.
+        image = rec.get("image") or providers.get(rec.get("provider")).cli.lower()
+        return bool(info and rec.get("argv")) and info["command"].lower().startswith(Path(image).stem)
     try:
         out = subprocess.run(["ps", "-p", str(int(rec["pid"])), "-o", "command="], capture_output=True,
                              text=True, timeout=3).stdout
@@ -158,6 +165,9 @@ def wake(root: Path, name: str, permission_mode: str = "default", provider: str 
             raise WakeError(f"The {p.cli} command was not found on the login shell's PATH.")
         argv = (p.remote_task_command(exe, f"{name}: {title}" if title else name, permission_mode, prompt)
                 if task else p.remote_command(exe, name, permission_mode))
+        if argv and argv[0] == exe:
+            argv = [*osdep.cli_argv(exe), *argv[1:]]
+            exe = argv[0]
         if not argv:
             raise WakeError(f"{p.cli} cannot be reached from the phone.")
         REMOTE_DIR.mkdir(parents=True, exist_ok=True)
@@ -166,13 +176,14 @@ def wake(root: Path, name: str, permission_mode: str = "default", provider: str 
         # Append mode, so trim() can empty the file under the running server.
         with open(log, "ab") as out:
             proc = subprocess.Popen(argv, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out,
-                                    stderr=subprocess.STDOUT, start_new_session=True, close_fds=True)
+                                    stderr=subprocess.STDOUT, close_fds=True, **osdep.BACKGROUND)
         threading.Thread(target=proc.wait, daemon=True).start()
         if shutil.which("caffeinate"):
             # -s holds a closed lid only on AC power; on battery macOS sleeps anyway.
             subprocess.Popen(["caffeinate", "-i", "-s", "-w", str(proc.pid)], **_DETACHED)
         # What follows the tool itself is what _running() looks for, even under a wrapper.
         rec = {"key": key, "root": str(root), "name": name, "pid": proc.pid, "argv": argv[argv.index(exe) + 1:],
+               "image": Path(exe).name.lower(),
                "provider": p.name, "log": str(log), "started": time.time(), "session_url": None, "page_url": None}
         if task:
             rec.update(task=task, title=title)
@@ -240,11 +251,14 @@ def hosted() -> dict[str, dict]:
 
 def host_key(pid: int, records: dict[str, dict] | None = None) -> str | None:
     """The key of the record that runs the session with this pid: its task's, or the server's that opened it."""
-    try:
-        ppid = int(subprocess.run(["ps", "-p", str(pid), "-o", "ppid="], capture_output=True,
-                                  text=True, timeout=3).stdout.strip() or 0)
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
+    if osdep.WINDOWS:
+        ppid = (osdep.proc_info(pid) or {}).get("ppid", 0)
+    else:
+        try:
+            ppid = int(subprocess.run(["ps", "-p", str(pid), "-o", "ppid="], capture_output=True,
+                                      text=True, timeout=3).stdout.strip() or 0)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None
     for key, rec in (hosted() if records is None else records).items():
         if int(rec["pid"]) in (pid, ppid):
             return key
@@ -267,8 +281,8 @@ def release(pid: int) -> bool:
     else:
         # One of a server's sessions: the server stays up for the phone.
         try:
-            os.kill(pid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
+            osdep.terminate(pid)
+        except OSError:   # gone already (Windows says so with a plain OSError), or not ours
             pass
     deadline = time.time() + 5.0
     while _alive(pid) and time.time() < deadline:
@@ -277,13 +291,7 @@ def release(pid: int) -> bool:
 
 
 def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
+    return osdep.pid_alive(pid)
 
 
 def stop(root: Path) -> bool:
@@ -301,9 +309,9 @@ def _stop(rec: dict | None) -> bool:
     if not rec or not _running(rec):
         return False
     pid = int(rec["pid"])
-    for sig, grace in ((signal.SIGTERM, 5.0), (signal.SIGKILL, 2.0)):
+    for force, grace in ((False, 5.0), (True, 2.0)):
         try:
-            os.killpg(pid, sig)
+            osdep.signal_group(pid, force)
         except (ProcessLookupError, PermissionError):
             break
         deadline = time.time() + grace

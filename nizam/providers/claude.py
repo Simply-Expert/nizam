@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
+from ..osdep import pid_alive, replace
 from ..paths import NIZAM_DIR
 from .base import (ACTIVITY, ANSWERED, ENDED, NEEDS, TURN_DONE, WORKING, HeadlessResult, Limit, Provider, Runtime,
                    Signal, Transcript)
@@ -30,7 +31,9 @@ CLAUDE_SESSIONS = CLAUDE_DIR / "sessions"      # runtime status files (Claude >=
 CLAUDE_SETTINGS = CLAUDE_DIR / "settings.json"
 CLAUDE_JSON = Path.home() / ".claude.json"
 SKILL_DST = CLAUDE_DIR / "skills" / "nizam" / "SKILL.md"
-DESKTOP_SESSIONS = Path.home() / "Library" / "Application Support" / "Claude" / "claude-code-sessions"
+# The Claude app's own data folder: Electron's userData, which Windows keeps under %APPDATA%.
+DESKTOP_SESSIONS = (Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") if sys.platform == "win32"
+                    else Path.home() / "Library" / "Application Support") / "Claude" / "claude-code-sessions"
 _DESKTOP_ID = re.compile(r"^local_[A-Za-z0-9-]{1,64}$")
 
 TAIL_BYTES = 256 * 1024
@@ -55,6 +58,7 @@ HOOK_EVENTS = {
     "ElicitationResult": None,
 }
 HOOK_SCRIPT = Path(__file__).resolve().parents[1] / "hook.py"
+WINDOWS = sys.platform == "win32"
 MARK = "nizam/hook.py"
 STATUSLINE_SCRIPT = Path(__file__).resolve().parents[1] / "statusline.py"
 STATUSLINE_MARK = "nizam/statusline.py"
@@ -88,13 +92,7 @@ _SESSION_ID = re.compile(r"^[0-9a-fA-F-]{8,64}$")
 
 
 def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
+    return pid_alive(pid)
 
 
 def read_runtimes() -> dict[str, Runtime]:
@@ -472,7 +470,7 @@ def _save_settings(d: dict) -> None:
         shutil.copy2(CLAUDE_SETTINGS, bak)
     tmp = CLAUDE_SETTINGS.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(d, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, CLAUDE_SETTINGS)
+    replace(tmp, CLAUDE_SETTINGS)
 
 
 def _strip_ours(hooks: dict) -> dict:
@@ -498,6 +496,14 @@ def _unwrap_statusline(d: dict) -> None:
         sl["command"] = theirs[0]
     else:
         d.pop("statusLine")
+
+
+def _cmd_path(p, quote: bool = True) -> str:
+    """A path inside a hook or status line command. On Windows Claude runs those through Git Bash,
+    which takes C:/... paths, and forward slashes keep MARK matching."""
+    if WINDOWS:
+        return shlex.quote(Path(p).as_posix())
+    return shlex.quote(str(p)) if quote else str(p)
 
 
 class Claude(Provider):
@@ -531,7 +537,7 @@ class Claude(Provider):
     def install_hooks(self) -> list[str]:
         d = _load_settings()
         hooks = _strip_ours(d.get("hooks") or {})
-        command = f"{sys.executable or 'python3'} {HOOK_SCRIPT} {self.name}"
+        command = f"{_cmd_path(sys.executable or 'python3', False)} {_cmd_path(HOOK_SCRIPT, False)} {self.name}"
         for ev, matcher in HOOK_EVENTS.items():
             g = {"hooks": [{"type": "command", "command": command, "timeout": 5, "async": True}]}
             if matcher:
@@ -543,7 +549,7 @@ class Claude(Provider):
         sl = d.get("statusLine") if isinstance(d.get("statusLine"), dict) else {}
         theirs = sl.get("command", "") if sl.get("type", "command") == "command" else ""
         if theirs or not sl:
-            wrapped = f"{shlex.quote(sys.executable or 'python3')} {shlex.quote(str(STATUSLINE_SCRIPT))} {self.name}"
+            wrapped = f"{_cmd_path(sys.executable or 'python3')} {_cmd_path(STATUSLINE_SCRIPT)} {self.name}"
             d["statusLine"] = {**sl, "type": "command",
                                "command": f"{wrapped} {shlex.quote(theirs)}" if theirs else wrapped}
         _save_settings(d)
@@ -654,7 +660,7 @@ class Claude(Provider):
             return
         tmp = USAGE_ROWS_FILE.with_suffix(f".{os.getpid()}.tmp")
         tmp.write_text(json.dumps({"ts": time.time(), "limits": rows}), encoding="utf-8")
-        os.replace(tmp, USAGE_ROWS_FILE)
+        replace(tmp, USAGE_ROWS_FILE)
 
     def signal(self, event: dict) -> Signal:
         name = event.get("hook_event_name")
@@ -753,8 +759,10 @@ class Claude(Provider):
             cmd += ["--permission-mode", permission_mode]
         return cmd + self._chrome()
 
-    def remote_task_command(self, exe: str, name: str, permission_mode: str, prompt: str) -> list[str]:
+    def remote_task_command(self, exe: str, name: str, permission_mode: str, prompt: str) -> list[str] | None:
         # An interactive session needs a terminal; script gives it one and copies the screen to the log.
+        if WINDOWS:
+            return None
         cmd = ["/usr/bin/script", "-q", "/dev/null", exe, "--remote-control", name]
         if permission_mode in self.permission_modes and permission_mode != "default":
             cmd += ["--permission-mode", permission_mode]

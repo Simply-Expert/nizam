@@ -11,7 +11,6 @@ Done is sticky until new activity lands on the session, which reopens it.
 """
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import sys
@@ -25,7 +24,7 @@ from . import followups as followups_mod
 from . import groups as groups_mod
 from . import requests as requests_mod
 from . import routines as routines_mod
-from . import providers
+from . import osdep, providers
 from . import reminders as reminders_mod
 from . import remote as remote_mod
 from . import terminal as terminal_mod
@@ -67,7 +66,7 @@ def rotate_events(now: float, keep: float = EVENTS_KEEP) -> int:
     try:
         with open(EVENTS_FILE, "r+b") as f:
             try:
-                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+                osdep.lock(f)
             except OSError:
                 pass
             raw = f.read()
@@ -187,7 +186,7 @@ class Persisted:
         ensure_dirs()
         tmp = STATE_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.data, indent=1), encoding="utf-8")
-        os.replace(tmp, STATE_FILE)
+        osdep.replace(tmp, STATE_FILE)
 
     def mark_done(self, sid: str, by: str = "user", at: float | None = None) -> None:
         with self.lock:

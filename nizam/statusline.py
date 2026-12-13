@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -22,19 +23,41 @@ def record(provider: str, data: dict) -> None:
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"ts": time.time(), "rate_limits": limits}, f)
-    os.replace(tmp, path)
+    for attempt in range(20):
+        try:
+            return os.replace(tmp, path)
+        except PermissionError:   # Windows, while the app has the file open for a moment
+            if attempt == 19:
+                raise
+            time.sleep(0.05)
+
+
+def _git_bash() -> str | None:
+    # Found through git, never on PATH: System32's bash.exe is WSL's, where C:/ paths mean nothing.
+    git = shutil.which("git")
+    candidates = [os.path.join(os.path.dirname(os.path.dirname(git)), "bin", "bash.exe")] if git else []
+    candidates.append(os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Git", "bin", "bash.exe"))
+    return next((c for c in candidates if os.path.isfile(c)), None)
+
+
+def _theirs(command: str) -> list[str] | str:
+    # Claude ran their command in Git Bash on Windows, so it is written for bash, not cmd.
+    bash = _git_bash() if sys.platform == "win32" else None
+    return [bash, "-c", command] if bash else command
 
 
 def main() -> int:
-    raw = sys.stdin.read()
+    raw = sys.stdin.buffer.read()   # UTF-8 JSON, whatever the console's code page
     try:
         record(sys.argv[1], json.loads(raw))
     except Exception:
         pass
     if len(sys.argv) > 2 and sys.argv[2]:
         try:
-            sys.stdout.write(subprocess.run(sys.argv[2], shell=True, input=raw, text=True,
-                                            stdout=subprocess.PIPE).stdout)
+            cmd = _theirs(sys.argv[2])
+            sys.stdout.buffer.write(subprocess.run(cmd, shell=isinstance(cmd, str), input=raw,
+                                                   stdout=subprocess.PIPE).stdout)
+            sys.stdout.flush()
         except Exception:
             pass
     return 0

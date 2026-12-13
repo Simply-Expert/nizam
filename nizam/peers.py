@@ -22,7 +22,7 @@ import threading
 import time
 from functools import lru_cache
 
-from . import requests, terminal
+from . import osdep, requests, terminal
 from .paths import NIZAM_DIR, STATE_FILE
 
 PEERS_DIR = NIZAM_DIR / "peers"
@@ -191,6 +191,9 @@ class Peer:
 def configure(prefs: dict) -> None:
     """Start, stop or keep the peers listed in prefs["peers"]: [{"name", "ssh", "port"?}]."""
     want = {p["name"]: p for p in prefs.get("peers") or [] if p.get("name") and p.get("ssh")}
+    if osdep.WINDOWS:
+        # The tunnel is a Unix socket forwarded over SSH, and sessions there are attached in tmux.
+        want = {}
     with _lock:
         for name in list(_peers):
             p = _peers[name]
@@ -207,10 +210,7 @@ def configure(prefs: dict) -> None:
 @lru_cache(maxsize=1)
 def my_name() -> str:
     """What agents on other Macs call this one: its name in macOS, as a short word."""
-    try:
-        out = subprocess.run(["scutil", "--get", "ComputerName"], capture_output=True, text=True, timeout=5).stdout
-    except (OSError, subprocess.SubprocessError):
-        out = ""
+    out = osdep.computer_name()
     out = re.sub(r"['’]", "", out.strip().lower())
     return re.sub(r"[^a-z0-9]+", "-", out).strip("-")[:20].rstrip("-") or "mac"
 
@@ -379,8 +379,7 @@ def forward(peer: Peer, parts: list[str], body: dict, launcher: str = "Terminal"
     if isinstance(r.get("tmux"), str) and re.fullmatch(r"nizam-[0-9a-f-]{1,36}", r["tmux"]):
         terminal.run_in_new_terminal(peer.attach_command(r["tmux"]), launcher=launcher)
     elif r.get("url"):
-        subprocess.Popen(["open", r["url"]], env=terminal.clean_env(), stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        osdep.open_url(r["url"], terminal.clean_env())
     if isinstance(r.get("session_id"), str):
         r["session_id"] = _pre(peer.name, r["session_id"])
     peer.poke.set()

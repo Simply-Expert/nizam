@@ -6,8 +6,11 @@ import plistlib
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
+from . import osdep
 from .paths import NIZAM_DIR
 
 PID_FILE = NIZAM_DIR / "app.pid"
@@ -18,6 +21,10 @@ APP_BUNDLE = NIZAM_DIR / "Nizam.app"
 APP_EXE = APP_BUNDLE / "Contents" / "MacOS" / "Nizam"
 VENV_PYTHON = NIZAM_DIR / "venv" / "bin" / "python"
 NOTIFICATION_SOUND = "Bottle"   # the lowest-pitched of the system alert sounds
+# Windows: the login item is a value under the user's Run key that starts this stub windowless.
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_VALUE = "Nizam"
+LOGIN_STUB = NIZAM_DIR / "start-nizam.pyw"
 LSREGISTER = ("/System/Library/Frameworks/CoreServices.framework/Frameworks/"
               "LaunchServices.framework/Support/lsregister")
 
@@ -82,11 +89,42 @@ def app_bundle(venv_python: Path) -> Path | None:
     return exe
 
 
+def _win_login_enabled() -> bool:
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            winreg.QueryValueEx(k, RUN_VALUE)
+        return True
+    except OSError:
+        return False
+
+
+def _win_set_login(on: bool) -> None:
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        if not on:
+            try:
+                winreg.DeleteValue(k, RUN_VALUE)
+            except FileNotFoundError:
+                pass
+            return
+        root = Path(__file__).resolve().parents[1]
+        NIZAM_DIR.mkdir(exist_ok=True)
+        LOGIN_STUB.write_text(f"import sys\nsys.path.insert(0, {str(root)!r})\nfrom nizam.cli import main\n"
+                              "sys.exit(main(['app', '--detach']))\n", encoding="utf-8")
+        winreg.SetValueEx(k, RUN_VALUE, 0, winreg.REG_SZ,
+                          subprocess.list2cmdline([osdep.python_exe(windowless=True), "-X", "utf8", str(LOGIN_STUB)]))
+
+
 def login_enabled() -> bool:
+    if osdep.WINDOWS:
+        return _win_login_enabled()
     return os.path.exists(LAUNCH_AGENT)
 
 
 def set_login(on: bool) -> None:
+    if osdep.WINDOWS:
+        return _win_set_login(on)
     if not on:
         # Not unloaded: when the running app is the login item's own job, that would quit it.
         try:
@@ -119,7 +157,7 @@ def start_with_launchd() -> bool:
     """Start the app as the login item's job, so launchd restarts it if it crashes.
     False when there is no login item or launchd would not take it; the caller starts it itself."""
     import time
-    if not login_enabled() or app_running():   # a bootout would quit an app that is the job
+    if osdep.WINDOWS or not login_enabled() or app_running():   # a bootout would quit an app that is the job
         return False
     set_login(True)   # a login item written by an older Nizam lacks KeepAlive
     domain = f"gui/{os.getuid()}"
@@ -133,11 +171,7 @@ def start_with_launchd() -> bool:
 
 
 def pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
+    return osdep.pid_alive(pid)
 
 
 def app_running() -> bool:
@@ -147,6 +181,9 @@ def app_running() -> bool:
     if not pid_alive(pid):
         return False
     # after a reboot the stale pid can belong to an unrelated process
+    if osdep.WINDOWS:
+        # Windows names only the exe, and Nizam runs there as plain python.
+        return (osdep.proc_info(pid) or {}).get("command", "").lower().startswith("python")
     out = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True).stdout
     return "nizam" in out.lower()
 
@@ -173,3 +210,27 @@ def wait_for_quit(timeout: float = 15.0) -> bool:
             return True
         time.sleep(0.2)
     return False
+
+
+class Stamped:
+    """app.log is plain stderr from many threads; stamp each line with when it was written."""
+
+    def __init__(self, out):
+        self.out, self.lock, self.fresh = out, threading.Lock(), True
+
+    def write(self, s: str) -> int:
+        with self.lock:
+            stamp = time.strftime("%Y-%m-%d %H:%M:%S ")
+            parts = []
+            for line in s.splitlines(keepends=True):
+                parts.append(stamp + line if self.fresh else line)
+                self.fresh = line.endswith("\n")
+            self.out.write("".join(parts))
+            self.out.flush()
+        return len(s)
+
+    def flush(self):
+        self.out.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.out, name)

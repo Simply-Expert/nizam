@@ -1072,19 +1072,21 @@ function renderSettings() {
   const A = SET.app, T = SET.telegram;
   const bot = T.bot ? `@${esc(T.bot)}` : '';
   const appOnly = '<span class="muted" style="font-size:12px">In the menu bar app</span>';
+  const WIN = A.platform === 'windows';
+  if (WIN) LAUNCHER_LABEL.Terminal = 'New terminal window';
   const ver = A.latest ? `${esc(A.latest)} is available · ${NATIVE ? `<button class="primary mini" data-act="update">Update</button>` : '<code>nizam update</code>'}`
     : `${A.current ? 'up to date' : 'not checked yet'} · <button class="quiet mini" data-act="check">Check now</button>`;
   let h = `<button class="back quiet" id="back">‹ Back</button><h1>Settings</h1>
-    <div class="meta">Nizam ${esc(A.current || A.version)}, ${ver}${A.running ? '' : ' · the menu bar app is not running: <code>nizam app --detach</code>'}</div>`;
+    <div class="meta">Nizam ${esc(A.current || A.version)}, ${ver}${A.running ? '' : ` · the ${WIN ? '' : 'menu bar '}app is not running: <code>nizam app --detach</code>`}</div>`;
 
-  h += `<div class="set"><h2>This Mac</h2>`
+  h += `<div class="set"><h2>${WIN ? 'This computer' : 'This Mac'}</h2>`
     + setRow('Notifications', 'A banner when something newly needs you. Click it to go there.',
-             NATIVE ? sw('data-native="notifications"', A.notifications) : appOnly)
-    + setRow('Start at login', 'Open Nizam when you log in to this Mac.', sw('data-set="login"', A.login))
-    + setRow('Floating badge', 'Live counts above other windows; hover for the lists. Handy when the menu bar is full.',
+             WIN ? sw('data-set="notifications"', A.notifications) : NATIVE ? sw('data-native="notifications"', A.notifications) : appOnly)
+    + setRow('Start at login', `Open Nizam when you log in to this ${WIN ? 'computer' : 'Mac'}.`, sw('data-set="login"', A.login))
+    + (WIN ? '' : setRow('Floating badge', 'Live counts above other windows; hover for the lists. Handy when the menu bar is full.',
              NATIVE ? sw('data-native="badge"', A.badge) : appOnly)
     + setRow('Keep board open', 'A regular window instead of a popover that closes when you click away.',
-             NATIVE ? sw('data-native="pin"', A.board_pinned) : appOnly)
+             NATIVE ? sw('data-native="pin"', A.board_pinned) : appOnly))
     + `</div>`;
 
   h += `<div class="set"><h2>Phone</h2>`;
@@ -1114,7 +1116,7 @@ function renderSettings() {
     + `</div>`;
 
   const P = SET.peers || {list: [], status: []};
-  h += `<div class="set"><h2>Other Macs</h2>`
+  if (!WIN) h += `<div class="set"><h2>Other Macs</h2>`
     + P.list.map(p => {
         const st = P.status.find(x => x.name === p.name) || {};
         const state = st.ok ? 'connected' : st.error ? `<b class="warn">not reachable</b>: ${esc(st.error)}` : 'connecting…';

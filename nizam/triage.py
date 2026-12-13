@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from . import providers
+from . import osdep, providers
 from .paths import NIZAM_DIR
 from .runner import login_path
 
@@ -144,7 +144,7 @@ class Triage:
         try:
             tmp.write_text(json.dumps({"cards": self.cards, "rank": self.rank, "applied": self.applied},
                                       ensure_ascii=False))
-            os.replace(tmp, STATE_FILE)
+            osdep.replace(tmp, STATE_FILE)
         except OSError as e:
             sys.stderr.write(f"triage: could not save: {e}\n")
 

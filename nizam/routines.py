@@ -4,7 +4,7 @@ A routine is `routines/<name>.md` at the agent root or inside an area: a
 small `key: value` header and the prompt. With a `command:` in the header
 it is a script routine: no Claude, and the body is only a description.
 The file stays the source of truth and the agent stays its editor; launchd
-is the clock, one LaunchAgent per scheduled routine.
+(Task Scheduler on Windows) is the clock, one job per scheduled routine.
 """
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from datetime import datetime, time as dtime, timedelta
 from pathlib import Path
 
 from . import agents as agents_mod
+from . import osdep
 from .paths import NIZAM_DIR
 
 DIR = "routines"
@@ -29,6 +30,9 @@ LOGS_DIR = ROUTINES_DIR / "logs"
 LOCKS_DIR = ROUTINES_DIR / "locks"
 RUNNER_LOG = ROUTINES_DIR / "runner.log"
 LAUNCH_AGENTS = Path.home() / "Library" / "LaunchAgents"
+# Windows: what Nizam registered with Task Scheduler, one JSON per task, read back as launchd's plists are.
+SCHEDULES = ROUTINES_DIR / "schedules"
+TASK_FOLDER = "Nizam"
 LABEL_PREFIX = "co.nizam.routine."
 SRC_ROOT = Path(__file__).resolve().parents[1]
 
@@ -277,8 +281,55 @@ def for_agent_root(agent) -> list[Routine]:
 
 
 def _python() -> str:
+    if osdep.WINDOWS:
+        return osdep.python_exe(windowless=True)
     venv = NIZAM_DIR / "venv" / "bin" / "python"
     return str(venv) if venv.exists() else os.path.realpath(sys.executable)
+
+
+_WEEKDAYS = ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
+_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September",
+           "October", "November", "December")
+
+
+def _trigger(iv: dict) -> str:
+    start = f"<StartBoundary>2000-01-01T{iv.get('Hour', 0):02d}:{iv['Minute']:02d}:00</StartBoundary><Enabled>true</Enabled>"
+    if "Hour" not in iv:
+        return (f"<CalendarTrigger><Repetition><Interval>PT1H</Interval><Duration>P1D</Duration></Repetition>{start}"
+                "<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>")
+    if "Weekday" in iv:
+        return (f"<CalendarTrigger>{start}<ScheduleByWeek><DaysOfWeek><{_WEEKDAYS[iv['Weekday']]} /></DaysOfWeek>"
+                "<WeeksInterval>1</WeeksInterval></ScheduleByWeek></CalendarTrigger>")
+    if "Day" in iv:
+        months = "".join(f"<{m} />" for m in _MONTHS)
+        return (f"<CalendarTrigger>{start}<ScheduleByMonth><DaysOfMonth><Day>{iv['Day']}</Day></DaysOfMonth>"
+                f"<Months>{months}</Months></ScheduleByMonth></CalendarTrigger>")
+    return f"<CalendarTrigger>{start}<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>"
+
+
+def task_xml(r: Routine) -> str:
+    from xml.sax.saxutils import escape
+    args = subprocess.list2cmdline(["-X", "utf8", "-m", "nizam", "run", str(r.path), "--scheduled"])
+    user = "\\".join(filter(None, (os.environ.get("USERDOMAIN"), os.environ.get("USERNAME"))))
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>{escape(f"Nizam routine {r.name} ({r.path})")}</Description></RegistrationInfo>
+  <Triggers>{"".join(_trigger(iv) for iv in r.intervals)}</Triggers>
+  <Principals><Principal id="Author">{f"<UserId>{escape(user)}</UserId>" if user else ""}<LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{escape(_python())}</Command><Arguments>{escape(args)}</Arguments><WorkingDirectory>{escape(str(SRC_ROOT))}</WorkingDirectory></Exec></Actions>
+</Task>
+"""
+
+
+def _schtasks(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["schtasks", *args], capture_output=True, text=True, **osdep.BACKGROUND)
 
 
 def _plist(r: Routine) -> dict:
@@ -293,8 +344,16 @@ def _plist(r: Routine) -> dict:
 
 
 def installed() -> dict[str, dict]:
-    """Routine path -> {label, file, intervals} for every LaunchAgent we wrote."""
+    """Routine path -> {label, file, intervals} for every LaunchAgent (or scheduled task) we wrote."""
     out: dict[str, dict] = {}
+    if osdep.WINDOWS:
+        for f in SCHEDULES.glob(LABEL_PREFIX + "*.json"):
+            try:
+                d = json.loads(f.read_text(encoding="utf-8"))
+                out[d["target"]] = {"label": d["label"], "file": f, "intervals": d.get("intervals") or []}
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        return out
     for f in LAUNCH_AGENTS.glob(LABEL_PREFIX + "*.plist"):
         try:
             with open(f, "rb") as fh:
@@ -330,18 +389,44 @@ def _launchctl(*args: str) -> subprocess.CompletedProcess:
 
 
 def _remove(entry: dict) -> None:
-    _launchctl("bootout", f"gui/{os.getuid()}/{entry['label']}")
+    if osdep.WINDOWS:
+        _schtasks("/Delete", "/TN", f"{TASK_FOLDER}\\{entry['label']}", "/F")
+    else:
+        _launchctl("bootout", f"gui/{os.getuid()}/{entry['label']}")
     try:
         os.remove(entry["file"])
     except FileNotFoundError:
         pass
 
 
+def _install(r: Routine) -> str | None:
+    """Hand the routine's schedule to the system's scheduler; the error when it refused."""
+    if osdep.WINDOWS:
+        SCHEDULES.mkdir(parents=True, exist_ok=True)
+        xml = SCHEDULES / f"{r.label}.xml"
+        xml.write_text(task_xml(r), encoding="utf-16")
+        res = _schtasks("/Create", "/TN", f"{TASK_FOLDER}\\{r.label}", "/XML", str(xml), "/F")
+        xml.unlink(missing_ok=True)
+        if res.returncode:
+            return f"schtasks: {(res.stderr or res.stdout).strip() or res.returncode}"
+        tmp = SCHEDULES / f"{r.label}.tmp"
+        tmp.write_text(json.dumps({"label": r.label, "target": str(r.path), "intervals": r.intervals}), encoding="utf-8")
+        os.replace(tmp, SCHEDULES / f"{r.label}.json")
+        return None
+    tmp = r.plist_path.with_suffix(".tmp")
+    with open(tmp, "wb") as fh:
+        plistlib.dump(_plist(r), fh)
+    os.replace(tmp, r.plist_path)
+    res = _launchctl("bootstrap", f"gui/{os.getuid()}", str(r.plist_path))
+    return None if res.returncode == 0 else f"launchctl: {res.stderr.strip() or res.returncode}"
+
+
 def sync(agent_roots: list[Path]) -> list[str]:
     """Make launchd match the routine files of these agents, and drop any
     LaunchAgent of ours whose routine file is gone."""
     ROUTINES_DIR.mkdir(parents=True, exist_ok=True)
-    LAUNCH_AGENTS.mkdir(parents=True, exist_ok=True)
+    if not osdep.WINDOWS:
+        LAUNCH_AGENTS.mkdir(parents=True, exist_ok=True)
     inst = installed()
     msgs: list[str] = []
     for root in agent_roots:
@@ -353,14 +438,8 @@ def sync(agent_roots: list[Path]) -> list[str]:
             elif state in ("not installed", "out of date"):
                 if have:
                     _remove(have)
-                tmp = r.plist_path.with_suffix(".tmp")
-                with open(tmp, "wb") as fh:
-                    plistlib.dump(_plist(r), fh)
-                os.replace(tmp, r.plist_path)
-                res = _launchctl("bootstrap", f"gui/{os.getuid()}", str(r.plist_path))
-                ok = res.returncode == 0
-                msgs.append(f"{'✓' if ok else '!'} {r.name}: {r.meta.get('schedule')}"
-                            + ("" if ok else f" — launchctl: {res.stderr.strip() or res.returncode}"))
+                err = _install(r)
+                msgs.append(f"{'!' if err else '✓'} {r.name}: {r.meta.get('schedule')}" + (f" — {err}" if err else ""))
             elif state in ("manual", "disabled") and have:
                 _remove(have)
                 msgs.append(f"✓ {r.name}: {state}, schedule removed")
@@ -395,13 +474,7 @@ def audit() -> list[str]:
 
 
 def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except (PermissionError, OSError):
-        return True
+    return osdep.pid_alive(pid)
 
 
 def record(ev: dict) -> None:

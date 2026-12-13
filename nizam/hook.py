@@ -5,11 +5,16 @@
 """
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import sys
 import time
+
+try:
+    import fcntl
+except ImportError:                       # Windows
+    fcntl = None
+    import msvcrt
 
 KEEP = ("session_id", "cwd", "transcript_path", "hook_event_name", "permission_mode",
         "tool_name", "tool_use_id", "notification_type", "message", "agent_id",
@@ -20,7 +25,7 @@ MAX_TEXT = 600
 
 def main() -> int:
     try:
-        raw = sys.stdin.read()
+        raw = sys.stdin.buffer.read()     # UTF-8 JSON, whatever the console's code page
         data = json.loads(raw) if raw.strip() else {}
         if data.get("agent_id"):          # sub-agent events don't change the parent's state
             return 0
@@ -39,9 +44,18 @@ def main() -> int:
         ev["ts"] = time.time()
         path = os.path.join(os.path.expanduser("~"), ".nizam", "events.jsonl")
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "a", encoding="utf-8") as f:
+        with open(path, "a", encoding="utf-8", newline="\n") as f:
             try:                          # this file is trimmed in place while hooks run
-                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+                if fcntl:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+                else:
+                    # A byte past any real end: Windows locks are mandatory, and readers must never be blocked.
+                    end = os.lseek(f.fileno(), 0, os.SEEK_END)
+                    os.lseek(f.fileno(), 0x7FFFFFFF, os.SEEK_SET)
+                    try:
+                        msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+                    finally:
+                        os.lseek(f.fileno(), end, os.SEEK_SET)
             except OSError:
                 pass
             f.write(json.dumps(ev, ensure_ascii=False) + "\n")

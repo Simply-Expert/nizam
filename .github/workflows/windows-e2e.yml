@@ -1,0 +1,119 @@
+name: windows end-to-end
+on:
+  push:
+    branches: ["windows-*"]
+  workflow_dispatch:
+
+jobs:
+  e2e:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: powershell   # Windows PowerShell 5.1, what install.ps1 meets on a fresh machine
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install with install.ps1
+        env:
+          NIZAM_REPO: ${{ github.workspace }}
+          NIZAM_REF: ${{ github.ref_name }}
+          NIZAM_LOGIN: y
+        run: |
+          .\install.ps1
+          "$HOME\.local\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      - name: nizam doctor
+        run: nizam doctor; "exit $LASTEXITCODE (claude is not installed here, so a failure is expected)"
+
+      - name: The app serves the board
+        run: |
+          $b = Invoke-RestMethod http://127.0.0.1:7331/api/board
+          if ($null -eq $b.sessions) { throw "no board" }
+          "agents: $($b.agents.Count), sessions: $($b.sessions.Count)"
+          $s = Invoke-RestMethod http://127.0.0.1:7331/api/settings
+          if ($s.app.platform -ne 'windows') { throw "settings say $($s.app.platform)" }
+          if (-not $s.app.running) { throw "the app is not seen as running" }
+          if (-not $s.app.login) { throw "start at login is off" }
+          (Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run).Nizam
+
+      - name: A hook fired through Git Bash lands in events.jsonl
+        run: |
+          $settings = Get-Content "$HOME\.claude\settings.json" -Raw | ConvertFrom-Json
+          $cmd = $settings.hooks.Stop[0].hooks[0].command
+          "hook command: $cmd"
+          $agent = "$HOME\agent-e2e"
+          New-Item -ItemType Directory -Force $agent | Out-Null
+          Set-Content "$agent\CLAUDE.md" "e2e agent"
+          $event = @{ session_id = "11111111-2222-3333-4444-555555555555"; cwd = $agent; hook_event_name = "Stop";
+                      last_assistant_message = "Done: café ✓" } | ConvertTo-Json -Compress
+          $bash = Join-Path (Split-Path (Split-Path (Get-Command git).Source)) "bin\bash.exe"
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP\event.json", $event, (New-Object Text.UTF8Encoding $false))
+          & $bash -c "$cmd < '$($env:RUNNER_TEMP -replace '\\','/')/event.json'"
+          $last = Get-Content "$HOME\.nizam\events.jsonl" -Encoding UTF8 | Select-Object -Last 1
+          "last event: $last"
+          if ($last -notmatch 'café ✓') { throw "the event did not arrive intact" }
+
+      - name: A routine is scheduled in Task Scheduler and runs from it
+        run: |
+          $agent = "$HOME\agent-e2e"
+          New-Item -ItemType Directory -Force "$agent\routines" | Out-Null
+          Set-Content "$agent\routines\hello.md" "---`nschedule: daily 09:30`ncommand: echo hello from the routine && echo 'OUTCOME: COMPLETE'`n---`nSays hello.`n"
+          Push-Location $agent
+          nizam routines sync; if ($LASTEXITCODE) { throw "sync failed" }
+          nizam routines list
+          Pop-Location
+          $task = (schtasks /Query /FO CSV /NH | ConvertFrom-Csv -Header Name,Next,Status | Where-Object Name -like '\Nizam\*').Name
+          "task: $task"
+          if (-not $task) { throw "no task registered" }
+          schtasks /Query /TN $task /V /FO LIST
+          schtasks /Run /TN $task
+          $runs = "$HOME\.nizam\routines\runs.jsonl"
+          foreach ($i in 1..60) {
+            if ((Test-Path $runs) -and (Get-Content $runs | Select-String '"trigger": "schedule"' | Select-String '"status": "complete"')) { break }
+            Start-Sleep 2
+          }
+          Get-Content $runs -ErrorAction SilentlyContinue
+          Get-Content "$HOME\.nizam\routines\runner.log" -ErrorAction SilentlyContinue
+          if (-not (Get-Content $runs | Select-String '"status": "complete"')) { throw "the scheduled run did not complete" }
+
+      - name: The board shows the routine
+        run: |
+          $b = Invoke-RestMethod http://127.0.0.1:7331/api/board
+          $r = $b.routines | Where-Object name -eq 'hello'
+          $r | ConvertTo-Json -Depth 4
+          if (-not $r) { throw "routine not on the board" }
+
+      - name: Start at login off, and the app quits
+        run: |
+          nizam login off
+          if ((Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run).Nizam) { throw "still in the Run key" }
+          nizam app --quit
+          Start-Sleep 6
+          try { Invoke-RestMethod http://127.0.0.1:7331/api/board -TimeoutSec 3 | Out-Null; throw "still serving" }
+          catch { if ($_.Exception.Message -eq "still serving") { throw } ; "stopped" }
+
+      - name: Uninstall removes the scheduled task
+        run: |
+          nizam uninstall
+          $left = schtasks /Query /FO CSV /NH | Select-String '\\Nizam\\'
+          if ($left) { throw "tasks left: $left" }
+
+      - name: Full test suite (macOS-shaped tests may fail here; this shows which)
+        if: always()
+        continue-on-error: true
+        run: |
+          python -m pip install -q pytest
+          python -X utf8 -m pytest -q -p no:cacheprovider 2>&1 | Select-Object -Last 60
+
+      - name: Nizam logs
+        if: always()
+        run: |
+          foreach ($f in "app.log", "routines\runner.log") {
+            "===== $f"; Get-Content "$HOME\.nizam\$f" -ErrorAction SilentlyContinue | Select-Object -Last 80
+          }
