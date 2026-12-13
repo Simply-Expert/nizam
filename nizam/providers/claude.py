@@ -468,6 +468,7 @@ def _save_settings(d: dict) -> None:
     bak = CLAUDE_SETTINGS.with_suffix(".json.bak-nizam")
     if CLAUDE_SETTINGS.exists() and not bak.exists():
         shutil.copy2(CLAUDE_SETTINGS, bak)
+    CLAUDE_SETTINGS.parent.mkdir(parents=True, exist_ok=True)   # Nizam installed before Claude Code
     tmp = CLAUDE_SETTINGS.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(d, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     replace(tmp, CLAUDE_SETTINGS)

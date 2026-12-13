@@ -173,7 +173,8 @@ class NpmShim(unittest.TestCase):
         with mock.patch.object(osdep, "WINDOWS", True):
             self.assertEqual(osdep.cli_argv(str(npm / "claude.cmd")), [str(npm / "node.exe"), str(script)])
             self.assertEqual(osdep.cli_argv(r"C:\Users\sam\.local\bin\claude.exe"), [r"C:\Users\sam\.local\bin\claude.exe"])
-        self.assertEqual(osdep.cli_argv(str(npm / "claude.cmd")), [str(npm / "claude.cmd")])
+        with mock.patch.object(osdep, "WINDOWS", False):
+            self.assertEqual(osdep.cli_argv(str(npm / "claude.cmd")), [str(npm / "claude.cmd")])
 
 
 class Toast(unittest.TestCase):
