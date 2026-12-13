@@ -92,7 +92,7 @@ $login = $env:NIZAM_LOGIN
 if (-not $login) { $login = 'y'; try { $login = Read-Host 'Start Nizam at login? [Y/n]' } catch { } }
 if ($login -notmatch '^(n|no)$') {
     Push-Location $Src
-    try { & $Py -X utf8 -m nizam login on } finally { Pop-Location }
+    try { & $Py -X utf8 -m nizam login on; if ($LASTEXITCODE -ne 0) { Warn 'could not turn on start at login; try: nizam login on' } } finally { Pop-Location }
 }
 
 Step 'Launching'

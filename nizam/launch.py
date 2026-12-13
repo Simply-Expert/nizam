@@ -101,7 +101,8 @@ def _win_login_enabled() -> bool:
 
 def _win_set_login(on: bool) -> None:
     import winreg
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+    # Created when missing: a fresh profile has no Run key yet.
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
         if not on:
             try:
                 winreg.DeleteValue(k, RUN_VALUE)
