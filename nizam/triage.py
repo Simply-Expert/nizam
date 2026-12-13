@@ -103,6 +103,7 @@ def _ask(system: str, schema: dict, text: str, model: str) -> dict | None:
     if not argv:
         sys.stderr.write(f"triage: no {p.cli} command to ask\n")
         return None
+    argv = [*osdep.cli_argv(argv[0]), *argv[1:]]
     if "--model" in argv:
         argv[argv.index("--model") + 1] = model
     try:

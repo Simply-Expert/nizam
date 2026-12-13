@@ -7,6 +7,8 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
+import sys
+
 import fixtures  # noqa: F401  (puts the repo on sys.path)
 from urllib.parse import parse_qs, urlparse
 
@@ -64,6 +66,7 @@ class Settings(Case):
         with self.assertRaisesRegex(ValueError, "weekdays"):
             S.apply(self.board, {"sweep_days": [7]})
 
+    @unittest.skipIf(sys.platform == "win32", "Ghostty is a macOS launcher")
     def test_changes_land_where_their_owners_keep_them(self):
         T.save_config({"token": "TOKEN", "bot": "nizam_bot", "users": [1]})
         S.apply(self.board, {"launcher": "Ghostty", "followup_hour": "8pm", "login": True,
@@ -112,6 +115,7 @@ class Settings(Case):
         self.assertIsNone(terminal.remote_for(prefs, "Ops"))
         self.assertRaises(ValueError, S.apply, self.board, {"remote_control": "yes"})
 
+    @unittest.skipIf(sys.platform == "win32", "Ghostty is a macOS launcher")
     def test_the_claude_app_keeps_the_terminal_it_replaces(self):
         S.apply(self.board, {"launcher": "Ghostty"})
         S.apply(self.board, {"launcher": "Claude"})
@@ -132,10 +136,10 @@ class DesktopLaunch(unittest.TestCase):
         self.assertNotIn("q=", providers.get("claude").desktop_new_url("/w"))
 
     def test_start_opens_the_app_instead_of_a_terminal(self):
-        with mock.patch.object(terminal.subprocess, "Popen") as popen, \
+        with mock.patch.object(terminal.osdep, "open_url") as open_url, \
                 mock.patch.object(terminal, "run_in_new_terminal") as term:
             self.assertIsNone(terminal.start("/w", "hi", launcher="Claude"))
-            self.assertTrue(popen.call_args[0][0][1].startswith("claude://code/new?folder=%2Fw&q=hi"))
+            self.assertTrue(open_url.call_args.args[0].startswith("claude://code/new?folder=%2Fw&q=hi"))
             term.assert_not_called()
 
 
@@ -157,6 +161,7 @@ class Routes(Case):
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
 
+    @unittest.skipIf(sys.platform == "win32", "Ghostty is a macOS launcher")
     def test_read_and_change(self):
         code, s = self.call("/api/settings")
         self.assertEqual((code, s["app"]["launcher"]), (200, "Terminal"))

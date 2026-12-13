@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import fixtures as fx
-from nizam import cli, providers, routines, runner, terminal
+from nizam import cli, osdep, providers, routines, runner, terminal
 
 SID = "22222222-2222-4222-8222-222222222222"
 REPO = Path(__file__).resolve().parents[1]
@@ -270,8 +270,9 @@ class StatusLine(Case):
         return json.loads((self.home / ".claude" / "settings.json").read_text())
 
     def run_line(self, command, payload):
-        return subprocess.run(command, shell=True, input=json.dumps(payload), text=True, stdout=subprocess.PIPE,
-                              env={**os.environ, "HOME": str(self.home)}, check=True).stdout
+        # Run as Claude Code runs it: in sh, which on Windows is Git Bash.
+        return subprocess.run(osdep.shell_argv(command), input=json.dumps(payload), text=True, stdout=subprocess.PIPE,
+                              env=fx.home_env(self.home), check=True).stdout
 
     def test_wraps_the_users_command_and_gives_it_back(self):
         f = self.home / ".claude" / "settings.json"
@@ -362,12 +363,12 @@ class UsageRows(Case):
         self.assertFalse(self.p.claim_usage_poll(30_000))
 
     def test_poll_asks_usage_quietly_and_keeps_its_rows(self):
-        exe = self.home / "claude"
         args = self.home / "args"
         report = json.dumps({"type": "assistant", "usage_report": {"rate_limits": {"limits": self.ROWS}}})
-        exe.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {args}\necho 'not json'\necho '{report}'\n")
-        exe.chmod(0o755)
-        self.p.poll_usage(str(exe), dict(os.environ))
+        exe = fx.fake_cli(self, self.home / "bin", "claude",
+                          f"import sys\nopen({str(args)!r}, 'w').write('\\n'.join(sys.argv[1:]))\n"
+                          f"print('not json')\nprint({report!r})\n")
+        self.p.poll_usage(exe, dict(os.environ))
         self.assertEqual(json.loads((self.nizam / "usage-claude-rows.json").read_text())["limits"], self.ROWS)
         argv = args.read_text().splitlines()
         self.assertEqual(argv[:2], ["-p", "/usage"])
@@ -376,11 +377,9 @@ class UsageRows(Case):
 
     def test_a_reply_without_rows_keeps_what_was_there(self):
         self.rows(100)
-        exe = self.home / "claude"
-        exe.write_text("#!/bin/sh\necho '{\"type\": \"result\"}'\n")
-        exe.chmod(0o755)
+        exe = fx.fake_cli(self, self.home / "bin", "claude", "print('{\"type\": \"result\"}')\n")
         with contextlib.redirect_stderr(io.StringIO()):
-            self.p.poll_usage(str(exe), dict(os.environ))
+            self.p.poll_usage(exe, dict(os.environ))
         self.assertEqual(json.loads((self.nizam / "usage-claude-rows.json").read_text())["ts"], 100)
 
 
@@ -427,7 +426,7 @@ class Version(unittest.TestCase):
 class HookScript(Case):
     def fire(self, payload):
         subprocess.run([sys.executable, str(REPO / "nizam" / "hook.py")], input=json.dumps(payload), text=True,
-                       env={**os.environ, "HOME": str(self.home)}, check=True)
+                       env=fx.home_env(self.home), check=True)
         f = self.home / ".nizam" / "events.jsonl"
         return [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
 
@@ -446,7 +445,7 @@ class HookScript(Case):
     def test_stamps_the_provider_it_was_installed_for(self):
         subprocess.run([sys.executable, str(REPO / "nizam" / "hook.py"), "fake"], text=True,
                        input=json.dumps({"session_id": SID, "hook_event_name": "Stop"}),
-                       env={**os.environ, "HOME": str(self.home)}, check=True)
+                       env=fx.home_env(self.home), check=True)
         ev, = self.fire({"session_id": SID, "hook_event_name": "Stop", "agent_id": "sub-1"})
         self.assertEqual(ev["provider"], "fake")
 
@@ -458,7 +457,7 @@ class HookScript(Case):
     def test_sub_agents_and_garbage_are_silent(self):
         self.assertEqual(self.fire({"session_id": SID, "hook_event_name": "Stop", "agent_id": "sub-1"}), [])
         subprocess.run([sys.executable, str(REPO / "nizam" / "hook.py")], input="{not json", text=True,
-                       env={**os.environ, "HOME": str(self.home)}, check=True)
+                       env=fx.home_env(self.home), check=True)
 
 
 class Launch(unittest.TestCase):
@@ -546,8 +545,7 @@ class Launch(unittest.TestCase):
         self.assertFalse([k for k in env if k.startswith("CLAUDE") or k in ("AI_AGENT", "ENABLE_CLAUDEAI_MCP_SERVERS")])
 
 
-FAKE_CLAUDE = """#!{python}
-import json, os, sys
+FAKE_CLAUDE = """import json, os, sys
 out = {out!r}
 n = len([f for f in os.listdir(out) if f.startswith("call")])
 json.dump({{"argv": sys.argv[1:], "stdin": sys.stdin.read(), "cwd": os.getcwd(),
@@ -580,9 +578,7 @@ class Headless(Case):
             self.addCleanup(p.stop)
 
     def fake_claude(self, result, code=0):
-        f = self.bin / "claude"
-        f.write_text(FAKE_CLAUDE.format(python=sys.executable, out=str(self.out), result=result, code=code))
-        f.chmod(0o755)
+        fx.fake_cli(self, self.bin, "claude", FAKE_CLAUDE.format(out=str(self.out), result=result, code=code))
 
     def routine(self, front="schedule: daily 09:30\n"):
         f = self.agent / "routines" / "daily.md"

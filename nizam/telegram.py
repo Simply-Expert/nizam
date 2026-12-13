@@ -853,6 +853,7 @@ class Bot:
         if not argv:
             self.send(chat, NOT_FOR_ME)
             return
+        argv = [*osdep.cli_argv(argv[0]), *argv[1:]]
         try:
             self.api(self.cfg["token"], "sendChatAction", chat_id=chat, action="typing")
         except TelegramError:

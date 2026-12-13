@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
+from .. import osdep
 from ..osdep import pid_alive, replace
 from ..paths import NIZAM_DIR
 from .base import (ACTIVITY, ANSWERED, ENDED, NEEDS, TURN_DONE, WORKING, HeadlessResult, Limit, Provider, Runtime,
@@ -582,7 +583,7 @@ class Claude(Provider):
         if not exe:
             return False, "! claude CLI not found on PATH"
         try:
-            out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=15,
+            out = subprocess.run([*osdep.cli_argv(exe), "--version"], capture_output=True, text=True, timeout=15,
                                  stdin=subprocess.DEVNULL).stdout
         except (OSError, subprocess.SubprocessError):
             out = ""
@@ -648,7 +649,7 @@ class Claude(Provider):
     def poll_usage(self, exe: str, env: dict[str, str]) -> None:
         # /usage runs locally, spending nothing; no settings sources means no hooks, so it never lands on the board.
         try:
-            out = subprocess.run([exe, "-p", "/usage", "--output-format", "stream-json", "--verbose",
+            out = subprocess.run([*osdep.cli_argv(exe), "-p", "/usage", "--output-format", "stream-json", "--verbose",
                                   "--no-session-persistence", "--setting-sources", "", "--strict-mcp-config"],
                                  capture_output=True, text=True, timeout=USAGE_TIMEOUT, env=env,
                                  stdin=subprocess.DEVNULL, cwd=str(NIZAM_DIR)).stdout

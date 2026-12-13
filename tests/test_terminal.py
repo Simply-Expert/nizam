@@ -1,6 +1,8 @@
 import unittest
 from unittest import mock
 
+import sys
+
 import fixtures  # noqa: F401  (puts the repo on sys.path)
 from nizam import terminal as T
 
@@ -82,7 +84,7 @@ class OpenSession(unittest.TestCase):
              mock.patch.object(T, "focus", return_value=focused) as focus, \
              mock.patch.object(T, "resume", return_value=True) as resume, \
              mock.patch.object(T, "open_in_desktop", return_value=False), \
-             mock.patch.object(T.subprocess, "Popen") as popen:
+             mock.patch.object(T.osdep, "open_url") as popen:
             ok = T.open_session(s, "Ghostty")
         return ok, release, focus, resume, popen
 
@@ -100,7 +102,7 @@ class OpenSession(unittest.TestCase):
         self.assertTrue(ok)
         release.assert_not_called()
         resume.assert_not_called()
-        self.assertEqual(popen.call_args[0][0], ["open", "https://x"])
+        self.assertEqual(popen.call_args[0][0], "https://x")
 
     def test_a_live_session_with_no_window_is_never_resumed_twice(self):
         ok, _, _, resume, popen = self.open(self.session())
@@ -119,6 +121,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
+@unittest.skipIf(sys.platform == "win32", "closing Terminal, iTerm and Ghostty tabs is macOS's")
 class CloseSession(unittest.TestCase):
     def close(self, host, background=False, dies=True):
         alive = iter(["42"] if dies else ["42"] * 1000)

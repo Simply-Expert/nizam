@@ -1,3 +1,4 @@
+import sys
 import plistlib
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ import fixtures  # noqa: F401  (puts the repo on sys.path)
 from nizam import launch as L
 
 
+@unittest.skipIf(sys.platform == "win32", "launchd login items are macOS's; Windows' Run key is covered end to end")
 class Login(unittest.TestCase):
     def setUp(self):
         self.plist = Path(tempfile.mkdtemp()) / "co.nizam.app.plist"
@@ -59,6 +61,7 @@ class Login(unittest.TestCase):
         self.assertFalse(L.login_enabled())
 
 
+@unittest.skipIf(sys.platform == "win32", "Homebrew framework libraries are macOS's")
 class StableLib(unittest.TestCase):
     def test_a_homebrew_keg_path_becomes_its_opt_path(self):
         root = Path(tempfile.mkdtemp())
@@ -75,6 +78,7 @@ class StableLib(unittest.TestCase):
         self.assertEqual(L._stable_lib(missing), missing)
 
 
+@unittest.skipIf(sys.platform == "win32", "the app bundle is macOS's")
 class Running(unittest.TestCase):
     def setUp(self):
         self.pid = Path(tempfile.mkdtemp()) / "app.pid"

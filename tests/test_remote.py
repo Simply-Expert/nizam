@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 import fixtures  # noqa: F401  (puts the repo on sys.path)
-from nizam import providers, remote
+from nizam import osdep, providers, remote
 from nizam.providers.base import Runtime
 from nizam.providers.claude import Claude
 
@@ -47,7 +47,8 @@ class FakeRemote(Claude):
         return [exe, str(self.script), "--name", name]
 
     def remote_task_command(self, exe, name, permission_mode, prompt):
-        return ["/usr/bin/env", exe, str(self.script), "--task", name, prompt]
+        # A wrapper before the tool, as script(1) is on macOS; Windows runs the tool itself.
+        return [*([] if sys.platform == "win32" else ["/usr/bin/env"]), exe, str(self.script), "--task", name, prompt]
 
 
 class Remote(unittest.TestCase):
@@ -120,7 +121,7 @@ class Remote(unittest.TestCase):
         self.assertTrue(remote.stop(self.agent))
         self.assertEqual(remote.awake(), {})
         self.assertFalse(remote.stop(self.agent))
-        self.assertRaises(ProcessLookupError, os.kill, rec["pid"], 0)
+        self.assertFalse(osdep.pid_alive(rec["pid"]))
 
     def test_a_task_gets_a_session_of_its_own(self):
         area = self.agent / "newsletter"
@@ -136,17 +137,17 @@ class Remote(unittest.TestCase):
         self.assertEqual((again["already"], again["pid"]), (True, rec["pid"]))
         self.assertTrue(remote.stop(self.agent))
         self.assertEqual(remote.awake(), {})
-        self.assertRaises(ProcessLookupError, os.kill, rec["pid"], 0)
+        self.assertFalse(osdep.pid_alive(rec["pid"]))
 
     def test_stopping_one_task_leaves_the_rest(self):
         server = remote.wake(self.agent, "Marketing", provider="fake")
         talk = remote.wake(self.agent, "Marketing", provider="fake", task="talk-va", prompt="hi")
         other = remote.wake(self.agent, "Marketing", provider="fake", task="a1", prompt="Send it")
         self.assertTrue(remote.stop_task(self.agent, "talk-va"))
-        self.assertRaises(ProcessLookupError, os.kill, talk["pid"], 0)
+        self.assertFalse(osdep.pid_alive(talk["pid"]))
         self.assertFalse(remote.stop_task(self.agent, "talk-va"))
         for rec in (server, other):
-            os.kill(rec["pid"], 0)
+            self.assertTrue(osdep.pid_alive(rec["pid"]))
 
     def test_a_task_can_be_released_into_a_window(self):
         server = remote.wake(self.agent, "Marketing", provider="fake")
@@ -155,15 +156,15 @@ class Remote(unittest.TestCase):
         self.assertFalse(remote.background(os.getpid()))
         self.assertFalse(remote.release(os.getpid()))
         self.assertTrue(remote.release(rec["pid"]))
-        self.assertRaises(ProcessLookupError, os.kill, rec["pid"], 0)
+        self.assertFalse(osdep.pid_alive(rec["pid"]))
         self.assertEqual(remote.tasks(), set())
-        os.kill(server["pid"], 0)
+        self.assertTrue(osdep.pid_alive(server["pid"]))
 
     def test_a_task_alone_keeps_its_agent_awake(self):
         rec = remote.wake(self.agent, "Marketing", provider="fake", task="a1", prompt="Send it", title="Send the draft")
         self.assertEqual(remote.awake()[str(self.agent)]["name"], "Marketing")
         self.assertTrue(remote.stop(self.agent))
-        self.assertRaises(ProcessLookupError, os.kill, rec["pid"], 0)
+        self.assertFalse(osdep.pid_alive(rec["pid"]))
 
     def test_a_server_that_exits_says_why(self):
         self.server.write_text(BROKEN)
@@ -218,8 +219,9 @@ class ClaudeRemote(unittest.TestCase):
         c = Claude()
         self.assertEqual(c.remote_command("/bin/claude", "VA", "default"),
                          ["/bin/claude", "remote-control", "--name", "VA", "--chrome"])
-        self.assertEqual(c.remote_task_command("/bin/claude", "VA: Pay VAT", "default", "-do it")[3:],
-                         ["/bin/claude", "--remote-control", "VA: Pay VAT", "--chrome", "--", "-do it"])
+        if sys.platform != "win32":   # Windows has no headless terminal for a task session
+            self.assertEqual(c.remote_task_command("/bin/claude", "VA: Pay VAT", "default", "-do it")[3:],
+                             ["/bin/claude", "--remote-control", "VA: Pay VAT", "--chrome", "--", "-do it"])
 
     def test_remote_links_take_the_newest(self):
         out = ("https://claude.ai/code?environment=env_A1\n"

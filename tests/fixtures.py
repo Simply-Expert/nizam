@@ -35,6 +35,32 @@ def point_at(home: Path) -> list:
             mock.patch.object(state.remote_mod, "tasks", lambda: set())]
 
 
+def fake_cli(case, folder: Path, name: str, source: str) -> str:
+    """An executable `name` in folder running the Python `source`. Windows runs no shebang script, so
+    there it is a .cmd that the CLI launcher resolves to the script, as it resolves npm's claude.cmd."""
+    from nizam import osdep
+    folder.mkdir(parents=True, exist_ok=True)
+    if sys.platform != "win32":
+        exe = folder / name
+        exe.write_text(f"#!{sys.executable}\n{source}")
+        exe.chmod(0o755)
+        return str(exe)
+    script, exe = folder / f"{name}.py", folder / f"{name}.cmd"
+    script.write_text(source)
+    exe.write_text("@exit /b 1\r\n")
+    real = osdep.cli_argv
+    patch = mock.patch.object(osdep, "cli_argv",
+                              lambda e: [sys.executable, str(script)] if Path(e) == exe else real(e))
+    patch.start()
+    case.addCleanup(patch.stop)
+    return str(exe)
+
+
+def home_env(home: Path) -> dict:
+    """The environment of a child process whose home is `home`; Windows reads USERPROFILE, not HOME."""
+    return {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
+
+
 def uninstall_hooks() -> None:
     from nizam import launch, routines
     with mock.patch.object(launch, "login_enabled", lambda: False), \

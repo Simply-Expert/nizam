@@ -153,6 +153,7 @@ class Merge(unittest.TestCase):
         collect.assert_called_once_with([{"id": "x"}])
         self.assertEqual(sent[-1], ("POST", "/api/requests/outcomes", {"rows": [{"id": "x", "status": "done"}]}))
 
+    @unittest.skipIf(sys.platform == "win32", "the name comes from scutil, and peering is off on Windows")
     def test_this_macs_name_is_a_short_word(self):
         for given, name in (("Studio\n", "studio"), ("Sam’s MacBook Pro 14-inch", "sams-macbook-pro-14"), ("ماك", "mac")):
             peers.my_name.cache_clear()
@@ -172,6 +173,7 @@ class Merge(unittest.TestCase):
             with mock.patch.object(peers.Peer, "request", side_effect=[OSError("lost"), {"ok": True}]):
                 self.assertEqual(peers.ask("mini", ["api", "x"], {}, retry=True), {"ok": True})
 
+    @unittest.skipIf(sys.platform == "win32", "SSH tunnels to other Macs are off on Windows")
     def test_a_tunnel_that_ignores_sigterm_is_still_ended(self):
         self.peer.sock = Path(tempfile.mkdtemp()) / "mini.sock"
         ssh = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
@@ -251,10 +253,10 @@ class Routes(unittest.TestCase):
     def test_a_live_session_in_a_window_there_opens_by_its_link(self):
         self.session.update(live=True, remote_url="https://claude.ai/code/session_X")
         with mock.patch.object(terminal, "tmux_has", return_value=False), \
-                mock.patch.object(peers.subprocess, "Popen") as popen:
+                mock.patch.object(peers.osdep, "open_url") as open_url:
             r = self.post(f"/api/sessions/@mini:{SID}/open", {})
         self.assertEqual(r["url"], "https://claude.ai/code/session_X")
-        self.assertEqual(popen.call_args.args[0], ["open", "https://claude.ai/code/session_X"])
+        self.assertEqual(open_url.call_args.args[0], "https://claude.ai/code/session_X")
 
     def test_a_live_session_in_tmux_there_is_attached_not_resumed(self):
         self.session.update(live=True)

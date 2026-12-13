@@ -45,6 +45,11 @@ class FakeTelegram:
         return [p["text"] for m, p in self.calls if m in ("sendMessage", "editMessageText")]
 
 
+def W(name: str) -> str:
+    """An agent root as this platform spells it."""
+    return str(Path("/w") / name)
+
+
 def agent(root, name, awake=None, **extra):
     return {"root": root, "name": Path(root).name, "display_name": name, "display": root, "pinned": False,
             "awake": awake, "areas": [], **extra}
@@ -86,8 +91,8 @@ class Bot(unittest.TestCase):
         self.woken, self.stopped, self.awake, self.in_terminal = [], [], {}, []
         self.hosted, self.pids, self.stopped_tasks = {}, {}, []
         T.save_config({"token": "TOKEN", "bot": "nizam_bot", "users": [ME]})
-        self.board = FakeBoard([agent("/w/marketing", "Marketing"), agent("/w/finance", "Finance"),
-                                agent("/w/fin-ops", "Fin Ops")])
+        self.board = FakeBoard([agent(W("marketing"), "Marketing"), agent(W("finance"), "Finance"),
+                                agent(W("fin-ops"), "Fin Ops")])
         self.tg = FakeTelegram()
         self.bot = T.Bot(self.board, api=self.tg)
 
@@ -126,7 +131,7 @@ class Bot(unittest.TestCase):
 
     def test_wake_by_name_sends_the_links(self):
         self.message("/wake marketing")
-        self.assertEqual(self.woken, [("/w/marketing", "Marketing", "acceptEdits")])
+        self.assertEqual(self.woken, [(W("marketing"), "Marketing", "acceptEdits")])
         edit = self.tg.said("editMessageText")[-1]
         self.assertEqual(edit["text"], "Marketing is awake. Open it in the Claude app.")
         urls = [b["url"] for row in edit["reply_markup"]["inline_keyboard"] for b in row]
@@ -139,8 +144,8 @@ class Bot(unittest.TestCase):
         buttons = [b["text"] for row in self.tg.said("sendMessage")[-1]["reply_markup"]["inline_keyboard"] for b in row]
         self.assertEqual(buttons, ["Fin Ops", "Finance"])
         self.assertEqual(self.woken, [])
-        self.press("w:" + T.key_of("/w/finance"))
-        self.assertEqual(self.woken[0][:2], ("/w/finance", "Finance"))
+        self.press("w:" + T.key_of(W("finance")))
+        self.assertEqual(self.woken[0][:2], (W("finance"), "Finance"))
         self.assertEqual(self.tg.said("answerCallbackQuery")[-1]["text"], "Waking Finance…")
 
     def test_an_ambiguous_name_asks(self):
@@ -148,20 +153,20 @@ class Bot(unittest.TestCase):
         self.assertEqual(self.woken, [])
         self.assertIn("More than one", self.tg.texts()[-1])
         self.message("/wake fin ops")
-        self.assertEqual(self.woken[0][0], "/w/fin-ops")
+        self.assertEqual(self.woken[0][0], W("fin-ops"))
 
     def test_sleep(self):
         self.message("/sleep")
         self.assertEqual(self.tg.texts()[-1], "No agent is awake.")
         self.board.agents[1]["awake"] = time.time()
         self.message("/sleep finance")
-        self.assertEqual(self.stopped, ["/w/finance"])
+        self.assertEqual(self.stopped, [W("finance")])
         self.assertEqual(self.tg.texts()[-1], "Finance is asleep.")
 
     def test_strangers_groups_and_their_buttons_are_ignored(self):
         self.message("/wake marketing", user=STRANGER)
         self.message("/wake marketing", chat_type="group")
-        self.press("w:" + T.key_of("/w/marketing"), user=STRANGER)
+        self.press("w:" + T.key_of(W("marketing")), user=STRANGER)
         self.assertEqual(self.woken, [])
         self.assertEqual(self.tg.said("sendMessage"), [])
 
@@ -173,21 +178,21 @@ class Bot(unittest.TestCase):
     def test_a_tap_that_arrives_late_is_not_acted_on(self):
         self.tg.refuse["answerCallbackQuery"] = T.TelegramError(
             "Bad Request: query is too old and response timeout expired or query ID is invalid", 400)
-        self.press("w:" + T.key_of("/w/marketing"))
+        self.press("w:" + T.key_of(W("marketing")))
         self.assertEqual(self.woken, [])
         self.assertIn("reached me late", self.tg.texts()[-1])
 
     def test_a_tap_whose_answer_fails_otherwise_still_counts(self):
         self.tg.refuse["answerCallbackQuery"] = T.TelegramError("timed out")
-        self.press("w:" + T.key_of("/w/marketing"))
-        self.assertEqual([w[0] for w in self.woken], ["/w/marketing"])
+        self.press("w:" + T.key_of(W("marketing")))
+        self.assertEqual([w[0] for w in self.woken], [W("marketing")])
 
     def test_plain_text_goes_through_the_router(self):
-        router = Router({"action": "wake", "agent": T.key_of("/w/finance")})
+        router = Router({"action": "wake", "agent": T.key_of(W("finance"))})
         with mock.patch.dict(providers._REGISTRY, {"claude": router}):
             self.message("wake whoever handles invoices")
-        self.assertEqual(self.woken[0][0], "/w/finance")
-        self.assertIn(T.key_of("/w/finance"), router.schema["properties"]["agent"]["enum"])
+        self.assertEqual(self.woken[0][0], W("finance"))
+        self.assertIn(T.key_of(W("finance")), router.schema["properties"]["agent"]["enum"])
         self.assertIn("Finance", router.prompt)
 
     def test_the_router_cannot_pick_what_is_not_offered(self):
@@ -202,9 +207,9 @@ class Bot(unittest.TestCase):
 
     def test_status(self):
         self.board.sessions = [
-            {"agent": "/w/marketing", "agent_name": "Marketing", "bucket": "needs", "label": "Permission needed",
+            {"agent": W("marketing"), "agent_name": "Marketing", "bucket": "needs", "label": "Permission needed",
              "title": "Fix the banner", "live": True, "last_activity": time.time()},
-            {"agent": "/w/finance", "agent_name": "Finance", "bucket": "working", "label": "Working",
+            {"agent": W("finance"), "agent_name": "Finance", "bucket": "working", "label": "Working",
              "title": "Q3", "live": True, "last_activity": time.time()}]
         self.message("/status")
         self.assertEqual(self.tg.texts()[-1],
@@ -220,10 +225,10 @@ class Bot(unittest.TestCase):
 
     def test_followups(self):
         self.board.followups = [
-            self.followup("a1", "/w/marketing", "Send the draft", "overdue", -2, "2d late", area="newsletter"),
-            self.followup("b2", "/w/finance", "Pay VAT", "today", 0, "today"),
-            self.followup("c3", "/w/marketing", "Book the venue", "upcoming", 3, "in 3d"),
-            self.followup("d4", "/w/finance", "Year end", "upcoming", 40, "in 40d")]
+            self.followup("a1", W("marketing"), "Send the draft", "overdue", -2, "2d late", area="newsletter"),
+            self.followup("b2", W("finance"), "Pay VAT", "today", 0, "today"),
+            self.followup("c3", W("marketing"), "Book the venue", "upcoming", 3, "in 3d"),
+            self.followup("d4", W("finance"), "Year end", "upcoming", 40, "in 40d")]
         self.message("/followups")
         sent = self.tg.said("sendMessage")[-1]
         self.assertEqual(sent["text"], "Follow-ups\n\nDue now (2)\n1. Marketing: Send the draft [newsletter], 2d late"
@@ -240,11 +245,11 @@ class Bot(unittest.TestCase):
 
     def test_a_followup_button_starts_its_agent_on_it(self):
         self.board.persist.data["prefs"]["launcher"] = "Claude"
-        self.board.followups = [self.followup("a1", "/w/marketing", "Send the draft", "overdue", -2, "2d late",
+        self.board.followups = [self.followup("a1", W("marketing"), "Send the draft", "overdue", -2, "2d late",
                                               area="newsletter")]
         self.press("f:a1")
         root, name, mode, task = self.woken[0]
-        self.assertEqual((root, name, mode), ("/w/marketing", "Marketing", "acceptEdits"))
+        self.assertEqual((root, name, mode), (W("marketing"), "Marketing", "acceptEdits"))
         self.assertEqual((task["task"], task["title"], task["cwd"]), ("a1", "Send the draft",
                                                                       Path("/w/marketing/newsletter")))
         self.assertTrue(task["prompt"].startswith("Follow-up due 2026-10-20: Send the draft\n\nDetails."))
@@ -262,21 +267,21 @@ class Bot(unittest.TestCase):
 
     def test_a_followup_opens_in_the_terminal_new_sessions_open_in(self):
         self.board.persist.data["prefs"]["launcher"] = "Ghostty"
-        self.board.followups = [self.followup("a1", "/w/marketing", "Send the draft", "overdue", -2, "2d late",
+        self.board.followups = [self.followup("a1", W("marketing"), "Send the draft", "overdue", -2, "2d late",
                                               area="newsletter")]
         with mock.patch.object(T, "has_display", lambda: True):
             self.press("f:a1")
         self.assertEqual(self.woken, [])
         root, name, mode, task = self.in_terminal[0]
         self.assertEqual((root, name, mode, task["launcher"], task["task"], task["cwd"]),
-                         ("/w/marketing", "Marketing", "acceptEdits", "Ghostty", "a1", Path("/w/marketing/newsletter")))
+                         (W("marketing"), "Marketing", "acceptEdits", "Ghostty", "a1", Path("/w/marketing/newsletter")))
         edit = self.tg.said("editMessageText")[-1]
         self.assertEqual(edit["reply_markup"]["inline_keyboard"],
                          [[{"text": "Open session", "url": "https://claude.ai/code/session_G"}]])
 
     def test_a_followup_runs_in_the_background_while_the_lid_is_shut(self):
         self.board.persist.data["prefs"]["launcher"] = "Ghostty"
-        self.board.followups = [self.followup("a1", "/w/marketing", "Send the draft", "overdue", -2, "2d late")]
+        self.board.followups = [self.followup("a1", W("marketing"), "Send the draft", "overdue", -2, "2d late")]
         with mock.patch.object(T, "has_display", lambda: False):
             self.press("f:a1")
         self.assertEqual(self.in_terminal, [])
@@ -287,9 +292,9 @@ class Bot(unittest.TestCase):
                 "cwd": root, "from": frm, "title": title, "body": title, "status": status, "ago": "2h"}
 
     def test_requests_are_listed_with_the_followups(self):
-        self.board.followups = [self.followup("a1", "/w/marketing", "Send the draft", "overdue", -2, "2d late")]
-        self.board.requests = [self.request("r1", "/w/finance", "marketing", "Need the Q3 numbers"),
-                               self.request("r2", "/w/marketing", "finance", "Numbers attached", kind="reply")]
+        self.board.followups = [self.followup("a1", W("marketing"), "Send the draft", "overdue", -2, "2d late")]
+        self.board.requests = [self.request("r1", W("finance"), "marketing", "Need the Q3 numbers"),
+                               self.request("r2", W("marketing"), "finance", "Numbers attached", kind="reply")]
         self.message("/followups")
         sent = self.tg.said("sendMessage")[-1]
         self.assertEqual(sent["text"], "Follow-ups\n\nDue now (1)\n1. Marketing: Send the draft, 2d late"
@@ -307,13 +312,13 @@ class Bot(unittest.TestCase):
 
     def test_a_request_button_starts_its_agent_in_plan_mode(self):
         self.board.persist.data["prefs"]["launcher"] = "Claude"
-        self.board.requests = [self.request("r1", "/w/finance", "marketing", "Need the Q3 numbers")]
+        self.board.requests = [self.request("r1", W("finance"), "marketing", "Need the Q3 numbers")]
         record = {"id": "r1", "from": "marketing", "to": "finance", "body": "Need the Q3 numbers", "sent_at": 0}
         with mock.patch.object(T.requests_mod, "index", lambda: {"r1": record}), \
              mock.patch.object(T.requests_mod, "set_status") as set_status:
             self.press("q:r1")
         root, name, mode, task = self.woken[0]
-        self.assertEqual((root, name, mode, task["task"]), ("/w/finance", "Finance", "plan", "r1"))
+        self.assertEqual((root, name, mode, task["task"]), (W("finance"), "Finance", "plan", "r1"))
         self.assertIn("<request from=\"marketing\"", task["prompt"])
         set_status.assert_called_once_with("r1", "started", by="user")
         self.board.requests = []
@@ -333,12 +338,12 @@ class Bot(unittest.TestCase):
             T.pair(codes[0].lower())
         self.assertEqual(T.load_config()["users"], [STRANGER])
         self.message("/wake marketing", user=STRANGER)
-        self.assertEqual(self.woken[0][0], "/w/marketing")
+        self.assertEqual(self.woken[0][0], W("marketing"))
         self.message("hello", user=ME)
         self.assertNotIn("nizam telegram pair", self.tg.texts()[-1])
 
     def blocked(self, sid, title, url=None):
-        return {"id": sid, "agent": "/w/marketing", "agent_name": "Marketing", "bucket": "needs",
+        return {"id": sid, "agent": W("marketing"), "agent_name": "Marketing", "bucket": "needs",
                 "label": "Permission needed", "title": title, "live": True, "last_activity": time.time(),
                 "remote_url": url}
 
@@ -383,7 +388,7 @@ class Bot(unittest.TestCase):
     def test_a_routine_that_found_something_offers_to_wake_its_agent(self):
         T.configure(notify="always")
         self.bot.tell()
-        routine = {"id": "r:x", "agent": "/w/finance", "name": "inbox", "status": "no_change", "failing": False,
+        routine = {"id": "r:x", "agent": W("finance"), "name": "inbox", "status": "no_change", "failing": False,
                    "attention": {"run_id": "1", "summary": "Acme wants a refund\n\nDetails."}}
         self.board.snapshot = lambda: {"agents": self.board.agents, "sessions": [], "followups": [],
                                        "routines": [routine], "agent_order": []}
@@ -391,7 +396,7 @@ class Bot(unittest.TestCase):
         sent = self.tg.said("sendMessage")[-1]
         self.assertEqual(sent["text"], "Finance needs you\ninbox: Acme wants a refund")
         self.assertEqual(sent["reply_markup"]["inline_keyboard"],
-                         [[{"text": "Wake Finance", "callback_data": "w:" + T.key_of("/w/finance")}]])
+                         [[{"text": "Wake Finance", "callback_data": "w:" + T.key_of(W("finance"))}]])
         self.message("/status")
         self.assertEqual(self.tg.texts()[-1], "Needs you (1)\n• Finance: inbox, Acme wants a refund")
 
@@ -406,23 +411,23 @@ class Bot(unittest.TestCase):
 
     def test_an_idle_agent_goes_back_to_sleep(self):
         now = time.time()
-        self.hosted = {"/w/marketing": {"root": "/w/marketing", "name": "Marketing", "pid": 7, "started": now - 5 * 3600}}
-        self.pids = {70: "/w/marketing"}
-        self.board.sessions = [{"id": "s1", "agent": "/w/marketing", "bucket": "inbox", "live": True, "pid": 70,
+        self.hosted = {W("marketing"): {"root": W("marketing"), "name": "Marketing", "pid": 7, "started": now - 5 * 3600}}
+        self.pids = {70: W("marketing")}
+        self.board.sessions = [{"id": "s1", "agent": W("marketing"), "bucket": "inbox", "live": True, "pid": 70,
                                 "last_activity": now - 1 * 3600}]
         self.bot.config()
         self.bot.housekeep(now)
         self.assertEqual(self.stopped, [])
         self.bot._next_housekeep = 0
         self.bot.housekeep(now + 3 * 3600)
-        self.assertEqual(self.stopped, ["/w/marketing"])
+        self.assertEqual(self.stopped, [W("marketing")])
         self.assertIn("went back to sleep after 3 hours", self.tg.texts()[-1])
 
     def test_a_busy_agent_stays_awake(self):
         now = time.time()
-        self.hosted = {"/w/marketing": {"root": "/w/marketing", "name": "Marketing", "pid": 7, "started": now - 9 * 3600}}
-        self.pids = {70: "/w/marketing"}
-        self.board.sessions = [{"id": "s1", "agent": "/w/marketing", "bucket": "working", "live": True, "pid": 70,
+        self.hosted = {W("marketing"): {"root": W("marketing"), "name": "Marketing", "pid": 7, "started": now - 9 * 3600}}
+        self.pids = {70: W("marketing")}
+        self.board.sessions = [{"id": "s1", "agent": W("marketing"), "bucket": "working", "live": True, "pid": 70,
                                 "last_activity": now - 8 * 3600}]
         self.bot.config()
         self.bot.housekeep(now)
@@ -430,36 +435,36 @@ class Bot(unittest.TestCase):
 
     def test_your_own_sessions_in_the_folder_do_not_keep_it_awake(self):
         now = time.time()
-        self.hosted = {"/w/marketing": {"root": "/w/marketing", "name": "Marketing", "pid": 7, "started": now - 5 * 3600}}
-        self.board.sessions = [{"id": "mine", "agent": "/w/marketing", "bucket": "working", "live": True, "pid": 99,
+        self.hosted = {W("marketing"): {"root": W("marketing"), "name": "Marketing", "pid": 7, "started": now - 5 * 3600}}
+        self.board.sessions = [{"id": "mine", "agent": W("marketing"), "bucket": "working", "live": True, "pid": 99,
                                 "last_activity": now - 60}]
         self.bot.config()
         self.bot.housekeep(now)
-        self.assertEqual(self.stopped, ["/w/marketing"])
+        self.assertEqual(self.stopped, [W("marketing")])
 
     def test_a_task_stops_once_its_follow_up_is_gone_and_its_turn_is_over(self):
         now = time.time()
         done = []
         self.board.persist.mark_done = lambda sid, by: done.append((sid, by))
-        self.hosted = {"/w/marketing#f1": {"root": "/w/marketing", "name": "Marketing", "pid": 7, "task": "f1",
+        self.hosted = {W("marketing") + "#f1": {"root": W("marketing"), "name": "Marketing", "pid": 7, "task": "f1",
                                            "started": now - 3600},
-                       "/w/marketing#f2": {"root": "/w/marketing", "name": "Marketing", "pid": 8, "task": "f2",
+                       W("marketing") + "#f2": {"root": W("marketing"), "name": "Marketing", "pid": 8, "task": "f2",
                                            "started": now - 3600},
-                       "/w/marketing#f3": {"root": "/w/marketing", "name": "Marketing", "pid": 9, "task": "f3",
+                       W("marketing") + "#f3": {"root": W("marketing"), "name": "Marketing", "pid": 9, "task": "f3",
                                            "started": now - 3600},
-                       "/w/marketing#talk-va": {"root": "/w/marketing", "name": "Marketing", "pid": 10,
+                       W("marketing") + "#talk-va": {"root": W("marketing"), "name": "Marketing", "pid": 10,
                                                 "task": "talk-va", "started": now - 3600},
-                       "/w/marketing#f4": {"root": "/w/marketing", "name": "Marketing", "pid": 11, "task": "f4",
+                       W("marketing") + "#f4": {"root": W("marketing"), "name": "Marketing", "pid": 11, "task": "f4",
                                            "started": now - 60}}
-        self.pids = {7: "/w/marketing#f1", 8: "/w/marketing#f2", 9: "/w/marketing#f3"}
+        self.pids = {7: W("marketing") + "#f1", 8: W("marketing") + "#f2", 9: W("marketing") + "#f3"}
         self.board.followups = [{"id": "f:f2"}]
         self.board.sessions = [
-            {"id": "s1", "agent": "/w/marketing", "bucket": "inbox", "live": True, "pid": 7, "last_activity": now - 60},
-            {"id": "s2", "agent": "/w/marketing", "bucket": "inbox", "live": True, "pid": 8, "last_activity": now - 60},
-            {"id": "s3", "agent": "/w/marketing", "bucket": "working", "live": True, "pid": 9, "last_activity": now}]
+            {"id": "s1", "agent": W("marketing"), "bucket": "inbox", "live": True, "pid": 7, "last_activity": now - 60},
+            {"id": "s2", "agent": W("marketing"), "bucket": "inbox", "live": True, "pid": 8, "last_activity": now - 60},
+            {"id": "s3", "agent": W("marketing"), "bucket": "working", "live": True, "pid": 9, "last_activity": now}]
         self.bot.config()
         self.bot.housekeep(now)
-        self.assertEqual(self.stopped_tasks, [("/w/marketing", "f1")])
+        self.assertEqual(self.stopped_tasks, [(W("marketing"), "f1")])
         self.assertEqual(done, [("s1", "auto")])
         self.assertEqual(self.stopped, [])
 
@@ -498,13 +503,14 @@ class Bot(unittest.TestCase):
             self.assertIsNotNone(T.stalled_for(now=time.time() + T.STALLED_AFTER + 60))
 
     def test_config_is_private(self):
-        self.assertEqual(T.CONFIG_FILE.stat().st_mode & 0o777, 0o600)
+        if sys.platform != "win32":   # Windows has no mode bits; the file sits in the user's own profile
+            self.assertEqual(T.CONFIG_FILE.stat().st_mode & 0o777, 0o600)
 
     def test_match(self):
         agents = self.board.agents
-        self.assertEqual([a["root"] for a in T.match(agents, "FINANCE")], ["/w/finance"])
-        self.assertEqual([a["root"] for a in T.match(agents, "finops")], ["/w/fin-ops"])
-        self.assertEqual([a["root"] for a in T.match(agents, "keting")], ["/w/marketing"])
+        self.assertEqual([a["root"] for a in T.match(agents, "FINANCE")], [W("finance")])
+        self.assertEqual([a["root"] for a in T.match(agents, "finops")], [W("fin-ops")])
+        self.assertEqual([a["root"] for a in T.match(agents, "keting")], [W("marketing")])
         self.assertEqual(T.match(agents, ""), [])
 
 

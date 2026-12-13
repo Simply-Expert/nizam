@@ -320,9 +320,10 @@ class Done(BoardCase):
         self.assertAlmostEqual(s["done"]["at"], self.now - 86400, places=1)
 
     def test_bookkeeping_writes_are_not_activity(self):
-        path = self.chat(age=3 * 86400)
+        # Past 3 days by a minute: at exactly 3 days, a timestamp rounded up reads as 2d.
+        path = self.chat(age=3 * 86400 + 60)
         os.utime(path, (self.now - 60, self.now - 60))
-        self.live(age=3 * 86400)
+        self.live(age=3 * 86400 + 60)
         s = self.row()
         self.assertEqual((s["bucket"], s["ago"]), ("done", "3d"))
 

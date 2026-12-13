@@ -17,8 +17,7 @@ from nizam.providers.base import (ACTIVITY, NEEDS, TURN_DONE, HeadlessResult, Pr
 SID = "33333333-3333-4333-8333-333333333333"
 
 
-FAKE_CLI = """#!{python}
-import json, sys
+FAKE_CLI = """import json, sys
 json.dump({{"argv": sys.argv[1:], "stdin": sys.stdin.read()}}, open({out!r}, "w"))
 print(json.dumps({{"started": "{sid}"}}))
 print(json.dumps({{"final": "Done.\\nOUTCOME: COMPLETE"}}))
@@ -92,6 +91,7 @@ class SecondProvider(unittest.TestCase):
         fx.append_event(self.home, SID, "anything", self.now - 2, provider="fake", what="finished")
         self.assertEqual(self.row(board)["bucket"], "inbox")
 
+    @unittest.skipIf(sys.platform == "win32", "macOS launches through a shell line; Windows is in test_windows")
     def test_launches_with_its_own_commands(self):
         with mock.patch.object(terminal, "run_in_new_terminal") as run:
             terminal.resume(SID, "/w", provider="fake")
@@ -101,9 +101,8 @@ class SecondProvider(unittest.TestCase):
                          [f"cd /w && fakecli continue {SID}", "cd /w && fakecli new None"])
 
     def test_headless_run_reports_the_id_the_tool_minted(self):
-        exe, out = self.home / "fakecli", self.home / "call.json"
-        exe.write_text(FAKE_CLI.format(python=sys.executable, out=str(out), sid=SID))
-        exe.chmod(0o755)
+        out = self.home / "call.json"
+        exe = fx.fake_cli(self, self.home, "fakecli", FAKE_CLI.format(out=str(out), sid=SID))
         r = SimpleNamespace(name="daily", meta={}, prompt="Close the books.", cwd=self.home, timeout=30)
         with mock.patch.object(runner, "POLL", 0.05):
             res = runner._attempt(r, providers.get("fake"), str(exe), dict(os.environ), self.home / "run.log")
