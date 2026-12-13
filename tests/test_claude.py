@@ -460,6 +460,7 @@ class HookScript(Case):
                        env=fx.home_env(self.home), check=True)
 
 
+@unittest.skipIf(sys.platform == "win32", "macOS launches through a shell line; Windows is in test_windows")
 class Launch(unittest.TestCase):
     def setUp(self):
         p = mock.patch.object(terminal, "run_in_new_terminal")

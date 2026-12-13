@@ -266,7 +266,7 @@ class Bot(unittest.TestCase):
         self.assertEqual(len(self.woken), 1)
 
     def test_a_followup_opens_in_the_terminal_new_sessions_open_in(self):
-        self.board.persist.data["prefs"]["launcher"] = "Ghostty"
+        self.board.persist.data["prefs"]["launcher"] = "Terminal"
         self.board.followups = [self.followup("a1", W("marketing"), "Send the draft", "overdue", -2, "2d late",
                                               area="newsletter")]
         with mock.patch.object(T, "has_display", lambda: True):
@@ -274,7 +274,7 @@ class Bot(unittest.TestCase):
         self.assertEqual(self.woken, [])
         root, name, mode, task = self.in_terminal[0]
         self.assertEqual((root, name, mode, task["launcher"], task["task"], task["cwd"]),
-                         (W("marketing"), "Marketing", "acceptEdits", "Ghostty", "a1", Path("/w/marketing/newsletter")))
+                         (W("marketing"), "Marketing", "acceptEdits", "Terminal", "a1", Path("/w/marketing/newsletter")))
         edit = self.tg.said("editMessageText")[-1]
         self.assertEqual(edit["reply_markup"]["inline_keyboard"],
                          [[{"text": "Open session", "url": "https://claude.ai/code/session_G"}]])
