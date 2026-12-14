@@ -2,6 +2,12 @@
 
 The newest release is at the top.
 
+## 0.7.1 · 14 Dec 2026
+
+- **Follow-ups and requests from another Mac open where they should.** Clicking one in the team
+  chip used to open Home; now it opens on the Follow-ups page with that item selected, as it does
+  for this Mac's agents.
+
 ## 0.7.0 · 13 Dec 2026
 
 - **Nizam runs on Windows.** In PowerShell, `irm https://raw.githubusercontent.com/Simply-Expert/nizam/main/install.ps1 | iex`
