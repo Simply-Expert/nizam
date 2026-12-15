@@ -2,6 +2,13 @@
 
 The newest release is at the top.
 
+## 0.7.2 · 16 Dec 2026
+
+- **Sessions on your other Macs can open in the Claude app**, where you can paste and drag images,
+  which a terminal over SSH cannot take. Pick it in Settings → *Other Macs* → *Open their sessions in*.
+  The session still runs in the background on that Mac, and opens in the terminal if it does not
+  connect within 20 seconds. Update Nizam on both Macs.
+
 ## 0.7.1 · 14 Dec 2026
 
 - **Follow-ups and requests from another Mac open where they should.** Clicking one in the team
