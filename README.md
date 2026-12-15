@@ -419,7 +419,9 @@ Every session Nizam starts or wakes, from the board, the menu bar, the phone or 
 starts in `acceptEdits` mode. *New sessions start in* in Settings changes that for each Mac (`default`,
 `acceptEdits`, `plan` or `auto`). A session you start or wake on another Mac, and a talk an agent here
 starts with an agent there, uses this Mac's mode. *Other Macs* shows each Mac's own mode and can change
-it. *Phone* sets the idle time, as does `idle_hours` (`0` for never) in `~/.nizam/telegram.json`.
+it. *Open their sessions in* there picks the terminal, over SSH, or the Claude app, which also takes pasted
+and dragged images; a session that doesn't connect to the app in time opens in the terminal.
+*Phone* sets the idle time, as does `idle_hours` (`0` for never) in `~/.nizam/telegram.json`.
 The bot can also message you first. `/notify on` (or `nizam telegram notify on`) sends you what newly
 needs you: a blocked session, a routine that failed or found something, a follow-up due at its time.
 It waits until the Mac has gone untouched for 5 minutes, so you don't get a buzz on your phone for

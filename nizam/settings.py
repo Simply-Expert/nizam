@@ -17,6 +17,7 @@ from .paths import STATE_FILE
 
 PERMISSION_MODES = ("acceptEdits", "default", "plan", "auto")
 DEFAULT_START_MODE = "acceptEdits"
+PEER_OPEN = ("terminal", "claude")
 
 
 def start_mode() -> str:
@@ -53,7 +54,8 @@ def read(board) -> dict:
                 "current": info and info.get("current"), "latest": info and info.get("latest")},
         "followups": {"hour": f"{h:02d}:{m:02d}"},
         "sweep": {**sweep.prefs_of(prefs), "day_names": list(sweep.DAY_NAMES)},
-        "peers": {"list": [{"name": p["name"], "ssh": p["ssh"]} for p in prefs.get("peers") or []],
+        "peers": {"open": prefs.get("peer_open", "terminal"),
+                  "list": [{"name": p["name"], "ssh": p["ssh"]} for p in prefs.get("peers") or []],
                   "status": peers.merge({"agents": [], "sessions": []}).get("peers", [])},
         "telegram": {"bot": cfg.get("bot") if cfg.get("token") else None, "paired": len(cfg.get("users") or []),
                      "notify": cfg.get("notify", "off"),
@@ -148,6 +150,10 @@ def apply(board, changes: dict) -> None:
         elif k == "peers":
             board.persist.set_pref("peers", _peers(v))
             peers.configure(board.persist.data["prefs"])
+        elif k == "peer_open":
+            if v not in PEER_OPEN:
+                raise ValueError(f"Unknown place to open sessions: {v}")
+            board.persist.set_pref("peer_open", v)
         elif k == "login":
             set_login(bool(v))
         elif k == "notify":

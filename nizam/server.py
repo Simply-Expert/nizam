@@ -190,7 +190,7 @@ class Handler(BaseHTTPRequestHandler):
         elif fwd := peers.route(parts, body):
             if fwd[1] in (["api", "agents", "wake"], ["api", "start"]):
                 fwd[2].setdefault("permission_mode", settings.start_mode())
-            return self._json(peers.forward(*fwd, launcher=term))
+            return self._json(peers.forward(*fwd, launcher=term, in_app=prefs.get("peer_open") == "claude"))
 
         if parts[:2] == ["api", "sessions"] and len(parts) == 4:
             sid, action = parts[2], parts[3]

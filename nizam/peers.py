@@ -28,6 +28,8 @@ from .paths import NIZAM_DIR, STATE_FILE
 PEERS_DIR = NIZAM_DIR / "peers"
 POLL_SECS = 5
 STALE_SECS = 300           # past this the other Mac's cards leave the board
+APP_WAIT = 20              # how long a session there gets to connect to the Claude app
+APP_POLL = 1
 TIMEOUT = 15
 KILL_GRACE = 2.0
 SEEN = "seen.json"
@@ -370,16 +372,42 @@ def route(parts: list[str], body: dict) -> tuple[Peer, list, dict] | None:
     return None
 
 
-def forward(peer: Peer, parts: list[str], body: dict, launcher: str = "Terminal") -> dict:
+def _app_url(link) -> str | None:
+    m = re.fullmatch(r"https://claude\.ai/code/(session_[A-Za-z0-9]+)", link) if isinstance(link, str) else None
+    return f"claude://code/{m[1]}" if m else None
+
+
+def _open_in_app(peer: Peer, tmux: str, attach) -> None:
+    """Open the session in the Claude app once its remote control connects, or attach in a terminal if it never does."""
+    deadline = time.monotonic() + APP_WAIT
+    while time.monotonic() < deadline:
+        try:
+            links = peer.request("GET", "/api/board").get("links") or {}
+        except (OSError, ValueError, http.client.HTTPException):
+            links = {}
+        if url := next((_app_url(link) for sid, link in links.items() if terminal.tmux_name(sid) == tmux), None):
+            osdep.open_url(url, terminal.clean_env())
+            return
+        time.sleep(APP_POLL)
+    attach()
+
+
+def forward(peer: Peer, parts: list[str], body: dict, launcher: str = "Terminal", in_app: bool = False) -> dict:
     """Do the action on the other Mac; a session it opens there is attached to here, or opened by its link."""
     try:
         r = peer.request("POST", "/" + "/".join(parts), body)
     except (OSError, ValueError, http.client.HTTPException) as e:
         return {"ok": False, "error": f"Couldn't reach {peer.name}: {e}"}
     if isinstance(r.get("tmux"), str) and re.fullmatch(r"nizam-[0-9a-f-]{1,36}", r["tmux"]):
-        terminal.run_in_new_terminal(peer.attach_command(r["tmux"]), launcher=launcher)
+        def attach():
+            terminal.run_in_new_terminal(peer.attach_command(r["tmux"]), launcher=launcher)
+        linked = ((peer.board or {}).get("prefs") or {}).get("remote_control", True)
+        if in_app and linked and not body.get("paste"):
+            threading.Thread(target=_open_in_app, args=(peer, r["tmux"], attach), daemon=True).start()
+        else:
+            attach()
     elif r.get("url"):
-        osdep.open_url(r["url"], terminal.clean_env())
+        osdep.open_url((in_app and _app_url(r["url"])) or r["url"], terminal.clean_env())
     if isinstance(r.get("session_id"), str):
         r["session_id"] = _pre(peer.name, r["session_id"])
     peer.poke.set()

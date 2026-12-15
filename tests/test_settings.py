@@ -79,9 +79,14 @@ class Settings(Case):
                          ("away", 10, 0, "TOKEN"))
         self.assertEqual(S.read(self.board)["telegram"]["paired"], 1)
 
+    def test_sessions_on_other_macs_open_in_the_terminal_until_changed(self):
+        self.assertEqual(S.read(self.board)["peers"]["open"], "terminal")
+        S.apply(self.board, {"peer_open": "claude"})
+        self.assertEqual(S.read(self.board)["peers"]["open"], "claude")
+
     def test_bad_values_are_refused(self):
         for change in ({"launcher": "Hyper"}, {"followup_hour": "teatime"}, {"start_mode": "yolo"},
-                       {"idle_hours": -1}, {"nope": 1}):
+                       {"idle_hours": -1}, {"peer_open": "safari"}, {"nope": 1}):
             with self.subTest(change=change):
                 self.assertRaises(ValueError, S.apply, self.board, change)
 

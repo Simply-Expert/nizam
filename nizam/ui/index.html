@@ -1122,9 +1122,11 @@ function renderSettings() {
         const state = st.ok ? 'connected' : st.error ? `<b class="warn">not reachable</b>: ${esc(st.error)}` : 'connecting…';
         const mode = st.start_mode
           ? `<select data-peer-mode="${esc(p.name)}" title="What ${esc(p.name)} starts sessions in on its own: from its menu bar, its phone bot, and talks between its agents">${opts(A.modes.map(m => [m, MODE_LABEL[m] || m]), st.start_mode)}</select>` : '';
-        return setRow(esc(p.name), `<code>${esc(p.ssh)}</code> · ${state}. Its agents show here marked “${esc(p.name)}”; sessions you start or open on them run there in tmux and open here over SSH, in this Mac’s mode. ${mode ? 'What it starts on its own begins in the mode picked here.' : ''}`,
+        return setRow(esc(p.name), `<code>${esc(p.ssh)}</code> · ${state}. Its agents show here marked “${esc(p.name)}”; sessions you start or open on them run there in tmux, in this Mac’s mode. ${mode ? 'What it starts on its own begins in the mode picked here.' : ''}`,
                       `${mode}<button data-act="peer-remove" data-peer="${esc(p.name)}">Remove</button>`);
       }).join('')
+    + (P.list.length ? setRow('Open their sessions in', 'The Claude app takes pasted and dragged images, which a terminal over SSH cannot. It needs <i>Reachable from your phone</i> on in that Mac’s settings and the same claude.ai account here; a session that doesn’t connect in time opens in the terminal.',
+             `<select data-set="peer_open">${opts([['terminal', 'Terminal, over SSH'], ['claude', 'Claude app']], P.open)}</select>`) : '')
     + setRow('Show another Mac', 'A Mac running Nizam that this Mac can reach with <code>ssh</code> and your key, no password. Its board joins this one. It needs <code>brew install tmux</code>.',
              `<input type="text" id="peerName" placeholder="mini" spellcheck="false" autocomplete="off" style="width:70px"><input type="text" class="wide" id="peerSsh" placeholder="you@your-mac.local" spellcheck="false" autocomplete="off"><button class="primary" data-act="peer-add">Add</button>`)
     + `</div>`;

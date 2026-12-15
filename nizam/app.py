@@ -1380,8 +1380,9 @@ class AppDelegate(NSObject):
         """Hand an action on another Mac's item to that Mac; False when the item is this Mac's."""
         fwd = peers.route(parts, body)
         if fwd:
-            launcher = terminal.terminal_for(self.board.persist.data["prefs"])
-            threading.Thread(target=peers.forward, args=fwd, kwargs={"launcher": launcher}, daemon=True).start()
+            prefs = self.board.persist.data["prefs"]
+            how = {"launcher": terminal.terminal_for(prefs), "in_app": prefs.get("peer_open") == "claude"}
+            threading.Thread(target=peers.forward, args=fwd, kwargs=how, daemon=True).start()
         return bool(fwd)
 
     @objc.python_method

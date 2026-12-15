@@ -404,9 +404,11 @@ class Board:
     def _build(self, now: float) -> dict:
         self.hooks.poll()
         found: list[tuple[Transcript, Runtime | None]] = []
+        links: dict[str, str] = {}   # includes sessions with no message yet, which have no card
         for p in providers.active():
             runtimes = p.runtimes()
             found += [(t, runtimes.get(t.session_id)) for t in p.transcripts(LOOKBACK)]
+            links.update((sid, rt.remote_url) for sid, rt in runtimes.items() if rt.alive and rt.remote_url)
         done_map: dict = self.persist.data["done"]
         reopened: dict = self.persist.data.get("reopened", {})
         names: dict = self.persist.data["names"]
@@ -559,7 +561,7 @@ class Board:
             s["agent_name"] = agents[s["agent"]]["display_name"]
         limits = [{"provider": p.name, **asdict(l)} for p in providers.active() for l in p.limits(now)]
         return {"generated_at": now, "agents": sorted(agents.values(), key=lambda a: a["display_name"].lower()),
-                "sessions": sessions, "limits": limits, "followups": followups, "routines": routines, "requests": requests, "prefs": self.persist.data["prefs"],
+                "sessions": sessions, "links": links, "limits": limits, "followups": followups, "routines": routines, "requests": requests, "prefs": self.persist.data["prefs"],
                 "sweep": self.persist.data.get("sweep"), "agent_order": self.persist.data.get("agent_order", []),
                 "groups": self.persist.data.get("groups", [])}
 

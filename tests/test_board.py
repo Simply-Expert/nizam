@@ -128,6 +128,11 @@ class WithoutHooks(BoardCase):
         self.live("idle")
         self.assertEqual(self.state_of(), ("inbox", "Turn finished", ""))
 
+    def test_a_session_with_no_message_yet_still_has_its_link(self):
+        fx.write_runtime(self.home, SID, self.cwd, os.getpid(), "idle", updated=self.now, bridge="session_01X")
+        snap = self.board._build(self.now)
+        self.assertEqual((snap["sessions"], snap["links"]), ([], {SID: "https://claude.ai/code/session_01X"}))
+
     def test_a_remote_controlled_session_carries_its_link_while_live(self):
         self.chat()
         fx.write_runtime(self.home, SID, self.cwd, os.getpid(), bridge="session_01X")

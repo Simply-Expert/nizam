@@ -99,6 +99,31 @@ class Merge(unittest.TestCase):
                                             "TERM=xterm-256color tmux -L nizam attach -t '=nizam-11111111'"])
         self.assertEqual(run.call_args.kwargs, {"launcher": "Ghostty"})
 
+    def opened(self, link, parts=("api", "sessions", SID, "open")):
+        """Where a session in tmux there opens with the Claude app picked: (urls, terminal commands)."""
+        done = threading.Event()
+
+        def answer(method, path, body=None):
+            if method == "POST":
+                return {"ok": True, "tmux": "nizam-11111111"}
+            return {"sessions": [], "links": {SID: link} if link else {}}
+        with mock.patch.object(self.peer, "request", side_effect=answer), \
+                mock.patch.multiple(peers, APP_WAIT=0.05, APP_POLL=0.01), \
+                mock.patch.object(peers.osdep, "open_url", side_effect=lambda *a: done.set()) as url, \
+                mock.patch.object(terminal, "run_in_new_terminal", side_effect=lambda *a, **k: done.set()) as run:
+            peers.forward(self.peer, list(parts), {}, in_app=True)
+            self.assertTrue(done.wait(5))
+        return [c.args[0] for c in url.call_args_list], run.call_count
+
+    def test_a_session_there_opens_in_the_claude_app_when_picked(self):
+        self.assertEqual(self.opened("https://claude.ai/code/session_X1"), (["claude://code/session_X1"], 0))
+        self.assertEqual(self.opened("https://claude.ai/code/session_X1", ("api", "routines", "open")),
+                         (["claude://code/session_X1"], 0))
+
+    def test_a_session_that_never_connects_opens_in_the_terminal(self):
+        self.assertEqual(self.opened(None), ([], 1))
+        self.assertEqual(self.opened("https://evil.example/code/session_X1"), ([], 1))
+
     def test_a_tmux_name_from_the_other_mac_is_never_run_as_shell(self):
         with mock.patch.object(self.peer, "request", return_value={"ok": True, "tmux": "x'; rm -rf ~; '"}), \
                 mock.patch.object(terminal, "run_in_new_terminal") as run:
