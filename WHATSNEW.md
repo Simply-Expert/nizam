@@ -2,6 +2,12 @@
 
 The newest release is at the top.
 
+## 0.7.3 · 24 Dec 2026
+
+- **Nizam no longer eats your Mac's memory.** The menu bar app kept a copy of the whole board at
+  every refresh, and could grow by several gigabytes in a day until the Mac ran short. Old copies
+  are now freed. Update Nizam on every Mac that runs it.
+
 ## 0.7.2 · 16 Dec 2026
 
 - **Sessions on your other Macs can open in the Claude app**, where you can paste and drag images,
