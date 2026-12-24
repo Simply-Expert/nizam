@@ -1003,17 +1003,19 @@ class AppDelegate(NSObject):
     def _build_loop(self):
         """Off the main thread: a cold build takes seconds and would freeze the menu bar and badge."""
         while True:
-            if QUIT_FLAG.exists():
-                QUIT_FLAG.unlink(missing_ok=True)
-                self.performSelectorOnMainThread_withObject_waitUntilDone_("quit:", None, False)
-                return
-            try:
-                self.snap = peers.merge(self.board.snapshot())
-            except Exception as e:  # keep the loop alive no matter what
-                sys.stderr.write(f"refresh failed: {e}\n")
-            else:
-                self.performSelectorOnMainThread_withObject_waitUntilDone_("refresh:", None, False)
-            self._poll_usage()
+            # A Python thread never drains its own pool, which would keep every board ever set as snap.
+            with objc.autorelease_pool():
+                if QUIT_FLAG.exists():
+                    QUIT_FLAG.unlink(missing_ok=True)
+                    self.performSelectorOnMainThread_withObject_waitUntilDone_("quit:", None, False)
+                    return
+                try:
+                    self.snap = peers.merge(self.board.snapshot())
+                except Exception as e:  # keep the loop alive no matter what
+                    sys.stderr.write(f"refresh failed: {e}\n")
+                else:
+                    self.performSelectorOnMainThread_withObject_waitUntilDone_("refresh:", None, False)
+                self._poll_usage()
             time.sleep(REFRESH_SECS)
 
     @objc.python_method
