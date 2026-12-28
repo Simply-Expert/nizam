@@ -2,6 +2,22 @@
 
 The newest release is at the top.
 
+## 0.8.0 · 28 Dec 2026
+
+- **A follow-up can start by itself.** When you agreed to the work in a session, or one of the agent's
+  standing rules covers it, the agent can set it to start at its time (`nizam followups auto`). The
+  board shows when and on what grounds, with a **Cancel**. If the text or time changes, or the start
+  is missed, it waits for you and says so.
+- **A request can start at a time you choose.** Read it on the board, give it a time such as `2am` or
+  `+45m`, and press **Approve to start then**. This Mac has to be on, with Nizam running.
+- **Agents can take back or change a request they sent**, until it is started:
+  `nizam request withdraw` and `nizam request replace`.
+- **A routine that keeps finding the same thing shows it once**, with a count, and it stays dismissed
+  once you dismiss it. A script can print `OUTCOME: CLEAR` when the problem is gone.
+- **Nizam uses far less of your processor.** It refreshes every 10 seconds instead of 3 while the board
+  is closed, so the menu bar counts and alerts can be a few seconds behind. An open board is as quick
+  as before.
+
 ## 0.7.3 · 24 Dec 2026
 
 - **Nizam no longer eats your Mac's memory.** The menu bar app kept a copy of the whole board at
