@@ -17,6 +17,7 @@ The newest release is at the top.
 - **Nizam uses far less of your processor.** It refreshes every 10 seconds instead of 3 while the board
   is closed, so the menu bar counts and alerts can be a few seconds behind. An open board is as quick
   as before.
+- **On Windows, a routine that last ran more than a day ago no longer breaks the board.**
 
 ## 0.7.3 · 24 Dec 2026
 

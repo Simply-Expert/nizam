@@ -147,7 +147,7 @@ def when_label(ts: float | datetime | None) -> str:
         return hm
     if days in (1, -1):
         return ("Tomorrow " if days == 1 else "Yesterday ") + hm
-    return d.strftime("%a %-d %b ") + hm
+    return f"{d:%a} {d.day} {d:%b} {hm}"
 
 
 
