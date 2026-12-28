@@ -1393,7 +1393,7 @@ document.addEventListener('keydown', e => {
 });
 
 refresh(true);
-setInterval(refresh, 3000);
+setInterval(() => { if (!document.hidden) refresh(); }, 3000);
 </script>
 </body>
 </html>

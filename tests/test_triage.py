@@ -19,7 +19,7 @@ class FakeBoard:
         self.sessions: list[dict] = []
         self.persist = mock.Mock(data={"prefs": {"triage": True}})
 
-    def snapshot(self):
+    def snapshot(self, max_age=2.0):
         return {"sessions": self.sessions, "prefs": self.persist.data["prefs"]}
 
 

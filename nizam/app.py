@@ -46,7 +46,7 @@ from .state import Board, needs_you
 POPOVER_SIZE = (1080, 680)
 BOARD_MIN_SIZE = (760, 440)
 BOARD_FRAME = "NizamBoard"
-REFRESH_SECS = 3.0
+REFRESH_SECS = 10.0    # an open board polls for itself, faster
 NOTIFICATION_SETTINGS = f"x-apple.systempreferences:com.apple.Notifications-Settings.extension?id={BUNDLE_ID}"
 NSPopoverBehaviorTransient = 1
 NSEventMaskLeftMouseDown = 1 << 1

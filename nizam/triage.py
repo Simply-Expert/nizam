@@ -161,7 +161,7 @@ class Triage:
         if not enabled(self.board.persist.data["prefs"]):
             return
         now = now or time.time()
-        snap = self.board.snapshot()
+        snap = self.board.snapshot(max_age=15)   # so that a tick rarely has to build one
         live = waiting(snap)
         due = [s for s in live if not self._fresh(s) and now - s["last_activity"] >= SETTLE_SECS
                and not self._failed_lately(s, now)]
