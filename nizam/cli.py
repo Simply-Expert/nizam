@@ -361,6 +361,25 @@ def request_cmd(action: str, args: list[str]) -> int:
                   "whether and when that agent sees it. Tell the user you left it."
                   + (f" It reaches {ev['to_root'].partition(':')[0][1:]} the next time that Mac is awake and looks here."
                      if ev.get("pickup") else ""))
+        elif action == "withdraw":
+            if len(args) != 1:
+                print("usage: nizam request withdraw <id>", file=sys.stderr)
+                return 2
+            r = requests.withdraw(here, args[0])
+            print(f"request {args[0]} to '{r['to']}' withdrawn"
+                  + (". The user had approved it to start at a set time; that is cancelled, so tell them."
+                     if r.get("start_at") else ""))
+        elif action == "replace":
+            if len(args) < 2:
+                print("usage: nizam request replace <id> <what>  (use - to read the text from stdin)", file=sys.stderr)
+                return 2
+            body = sys.stdin.read() if args[1:] == ["-"] else " ".join(args[1:])
+            timed = (requests.index().get(args[0]) or {}).get("start_at")
+            ev = requests.replace(here, args[0], body)
+            print(f"{args[0]} withdrawn; the new text is queued as {ev['id']} for '{ev['to']}'. The user decides "
+                  "whether and when that agent sees it. Tell the user you replaced it."
+                  + (" They had approved the old one to start at a set time; the new one needs their approval again."
+                     if timed else ""))
         elif action == "wake":
             if len(args) < 2:
                 print("usage: nizam request wake <peer> <what to talk about>  (use - to read it from stdin)", file=sys.stderr)
@@ -593,6 +612,48 @@ def followups_cmd(action: str, when: list[str]) -> int:
     return 0
 
 
+def followup_auto_cmd(args) -> int:
+    """`nizam followups auto`: set one of this agent's follow-ups to start by itself, or stop that."""
+    import urllib.error
+    if os.environ.get("NIZAM_ROUTINE"):
+        print("refused: a routine cannot set a follow-up to start by itself; leave it for the user", file=sys.stderr)
+        return 1
+    try:
+        board = _api("/api/board")
+    except (OSError, urllib.error.URLError):
+        print("Nizam is not running; start it with: nizam app --detach", file=sys.stderr)
+        return 1
+    if args.agent:
+        a = _pick_agent(board["agents"], args.agent)
+        if isinstance(a, str):
+            print(a, file=sys.stderr)
+            return 1
+        root = a["root"]
+    else:
+        from .agents import find_agent_root
+        root = str(find_agent_root(Path.cwd().resolve()))
+    rows = [f for f in board["followups"] if f["agent"] == root]
+    words = " ".join(args.when).lower().split()
+    if not words:
+        for f in rows:
+            auto = f.get("auto")
+            print(f"{f['date']} {f['time'] or ''} {f['title']}".replace("  ", " ")
+                  + (f"\n    {auto.get('missed') or 'starts by itself ' + auto['starts']}" if auto else ""))
+        return 0
+    hits = [f for f in rows if all(w in f"{f['date']} {f['title']}".lower() for w in words)]
+    if len(hits) != 1:
+        print("no follow-up matches that" if not hits else "more than one matches:\n"
+              + "\n".join(f"  {f['date']} {f['title']}" for f in hits), file=sys.stderr)
+        return 1
+    r = _api("/api/followups/auto", {"id": hits[0]["id"], "off": args.off, "said": args.said, "rule": args.rule,
+                                     "session": args.session or providers.current_session_id()})
+    if r.get("error"):
+        print(f"refused: {r['error']}", file=sys.stderr)
+        return 1
+    print(f"'{hits[0]['title']}' " + ("no longer starts by itself" if args.off else f"starts by itself {r['starts']}"))
+    return 0
+
+
 def _utf8_rerun(argv: list[str] | None) -> int:
     """Windows reads and writes files in the ANSI code page unless Python runs in UTF-8 mode;
     Claude's transcripts and Nizam's own files are UTF-8."""
@@ -645,8 +706,8 @@ def main(argv: list[str] | None = None) -> int:
     rt.add_argument("action", choices=("list", "sync"))
     rt.add_argument("path", nargs="?", default=".", help="a folder inside the agent (default: here)")
     rq = sub.add_parser("request", help="handoffs between agents: peers | send <peer> <what> | list | done <id> [note]"
-                                        " | wake <peer> <what> | sleep <peer>")
-    rq.add_argument("action", choices=("peers", "send", "list", "done", "wake", "sleep"))
+                                        " | withdraw <id> | replace <id> <what> | wake <peer> <what> | sleep <peer>")
+    rq.add_argument("action", choices=("peers", "send", "list", "done", "withdraw", "replace", "wake", "sleep"))
     rq.add_argument("args", nargs="*")
     rm = sub.add_parser("remind", help="bring this session back to you at a time: <when> | off | (no argument: show)")
     rm.add_argument("when", nargs="*", help="1:30pm, 14:00, +45m, in 2h, tomorrow 9am, fri 10:00, or off")
@@ -663,9 +724,15 @@ def main(argv: list[str] | None = None) -> int:
                                       "unset <agent>... | order <group>... | rename <old> <new> | remove <group> | rest <group>")
     gr.add_argument("action", nargs="?", choices=("list", "set", "unset", "order", "rename", "remove", "rest"), default="list")
     gr.add_argument("args", nargs="*")
-    fu = sub.add_parser("followups", help="hour [<time>]: when follow-ups without a time come up (default 10:00)")
-    fu.add_argument("action", choices=("hour",))
-    fu.add_argument("when", nargs="*", help="10am, 20:00, 8pm")
+    fu = sub.add_parser("followups", help="hour [<time>]: when follow-ups without a time come up (default 10:00) | "
+                                          "auto <title words> --said|--rule <quote>: let one start by itself")
+    fu.add_argument("action", choices=("hour", "auto"))
+    fu.add_argument("when", nargs="*", help="hour: 10am, 20:00, 8pm; auto: words from the date and title (none: list them)")
+    fu.add_argument("--said", default="", help="the user's own words from this session that agreed to it")
+    fu.add_argument("--rule", default="", help="the standing rule in this agent's instructions that covers it")
+    fu.add_argument("--off", action="store_true", help="do not start it by itself after all")
+    fu.add_argument("--agent", help="another agent's follow-up; needs --said")
+    fu.add_argument("--session", help=argparse.SUPPRESS)
     tg = sub.add_parser("telegram", help="wake agents from Telegram: setup <token> | pair <code> | notify on|always|off | status | off")
     tg.add_argument("action", choices=("setup", "pair", "notify", "status", "off"))
     tg.add_argument("args", nargs="*")
@@ -713,7 +780,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "group":
         return group_cmd(a.action, a.args)
     if a.cmd == "followups":
-        return followups_cmd(a.action, a.when)
+        return followup_auto_cmd(a) if a.action == "auto" else followups_cmd(a.action, a.when)
     if a.cmd == "telegram":
         return telegram_cmd(a.action, a.args)
     if a.cmd in ("wake", "sleep"):

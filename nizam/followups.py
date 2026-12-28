@@ -18,6 +18,7 @@ from . import reminders
 
 FILENAME = "FOLLOWUPS.md"
 DEFAULT_HOUR = (10, 0)
+MAX_BODY = 8000       # of an item's text in a session's first prompt
 _TAG = re.compile(r"^\[([^\]]+)\]\s*(.*)$")
 _HEAD = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2})(?:\s*\([^)]*\))?"
                    r"(?:\s+(\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?|\d{1,2}:\d{2})(?![\w:]))?"
@@ -88,7 +89,10 @@ def _when(days: int, due: str, clock: str, timed: bool) -> str:
 def prompt(f: dict) -> str:
     """The first message of a session started on this follow-up."""
     when = f["date"] + (" " + f["time"] if f.get("time") else "")
-    return (f"Follow-up due {when}: {f['title']}\n\n{(f.get('body') or '')[:1500]}\n\n"
+    body = f.get("body") or ""
+    if len(body) > MAX_BODY:
+        body = body[:MAX_BODY] + "\n[cut here; read the rest in FOLLOWUPS.md before you start]"
+    return (f"Follow-up due {when}: {f['title']}\n\n{body}\n\n"
             "This comes from FOLLOWUPS.md. When it is handled, record the outcome where it belongs "
             "and delete the item from that file.")
 

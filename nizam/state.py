@@ -21,6 +21,7 @@ from pathlib import Path
 
 from . import agents as agents_mod
 from . import followups as followups_mod
+from . import selfstart as selfstart_mod
 from . import groups as groups_mod
 from . import requests as requests_mod
 from . import routines as routines_mod
@@ -249,6 +250,49 @@ class Persisted:
             link["sessions"].append(sid)
             self.save()
 
+    def arm_followup(self, fid: str, rec: dict | None) -> bool:
+        """Set a follow-up to start by itself, or with None stop that; False while it is starting."""
+        with self.lock:
+            armed = self.data.setdefault("followup_auto", {})
+            if armed.get(fid, {}).get("state") == "starting":
+                return False
+            if rec:
+                armed[fid] = rec
+            elif armed.pop(fid, None) is None:
+                return True
+            self.save()
+            return True
+
+    def begin_followup(self, fid: str, rec: dict) -> bool:
+        """Take a follow-up for starting; False when it is no longer set as it was in rec."""
+        with self.lock:
+            cur = self.data.get("followup_auto", {}).get(fid)
+            if not cur or cur["state"] != "set" or cur["set"] != rec["set"]:
+                return False
+            self.data["followup_auto"][fid] = {**cur, "state": "starting"}
+            self.save()
+            return True
+
+    def end_followup(self, fid: str, missed: str = "", sid: str | None = None) -> None:
+        """Its start is over: it runs now, or `missed` says why it does not."""
+        with self.lock:
+            armed = self.data.get("followup_auto", {})
+            if fid in armed and missed:
+                armed[fid] = {**armed[fid], "state": "missed", "missed": missed, **({"sid": sid} if sid else {})}
+            else:
+                armed.pop(fid, None)
+            self.save()
+
+    def move_followup(self, fid: str, to: str, missed: str) -> None:
+        """An item set to start by itself got another title or date: the row it became says it will not."""
+        with self.lock:
+            armed = self.data.get("followup_auto", {})
+            rec = armed.get(fid)
+            if rec and rec["state"] == "set":
+                del armed[fid]
+                armed.setdefault(to, {**rec, "state": "missed", "missed": missed})
+                self.save()
+
     def prune_followup_links(self, agents: set[str], current: set[str]) -> None:
         """Forget links to follow-ups that left the file, or were moved to another date."""
         with self.lock:
@@ -361,8 +405,15 @@ def needs_you(snap: dict) -> dict[str, dict]:
                 "kind": "session", "agent": s["agent"], "agent_name": s["agent_name"], "label": "★ Your turn",
                 "title": s["title"], "target": s["id"], "url": s.get("remote_url")}
     for f in snap.get("followups", []):
+        auto = f.get("auto")
+        if auto and auto["state"] == "missed":
+            out[f"{f['id']}:{auto['missed']}"] = {
+                "kind": "followup", "agent": f["agent"], "agent_name": names.get(f["agent"], ""),
+                "label": "Not started by itself", "title": f["title"], "target": f["id"],
+                # Often found as Nizam starts, when what already waited is not announced.
+                "always": True}
         # A time on a follow-up asks to be noticed then.
-        if f["time"] and f["due"] == "today" and not f.get("in_session"):
+        elif not auto and f["time"] and f["due"] == "today" and not f.get("in_session"):
             out[f["id"]] = {"kind": "followup", "agent": f["agent"], "agent_name": names.get(f["agent"], ""),
                             "label": "Follow-up due",
                             "title": f["title"], "target": f["id"]}
@@ -373,8 +424,9 @@ def needs_you(snap: dict) -> dict[str, dict]:
                                                        "title": r["name"]}
         if r["attention"]:
             what = next((l for l in r["attention"]["summary"].splitlines() if l.strip()), "")
-            out[f"{r['id']}:{r['attention']['run_id']}"] = {**base, "label": r["name"],
-                                                            "title": what[:120] or "needs attention"}
+            # Keyed by the first run that found it, so the runs that find it again tell nobody.
+            first = r["attention"].get("first_run_id") or r["attention"]["run_id"]
+            out[f"{r['id']}:{first}"] = {**base, "label": r["name"], "title": what[:120] or "needs attention"}
     return out
 
 
@@ -537,6 +589,10 @@ class Board:
         for q in requests:
             if q["agent"] not in agents and Path(q["agent"]).is_dir():
                 agents[q["agent"]] = agents_mod.load_agent(Path(q["agent"])).to_dict()
+        # An agent quiet for days leaves the board, but not while it owes a start.
+        for rec in list(self.persist.data.get("followup_auto", {}).values()):
+            if rec["agent"] not in agents and Path(rec["agent"]).is_dir():
+                agents[rec["agent"]] = agents_mod.load_agent(Path(rec["agent"])).to_dict()
         # A folder that now lives on another Mac can stay here as a copy without showing twice.
         for root, o in overrides.items():
             if o.get("hidden"):
@@ -552,6 +608,7 @@ class Board:
             followups.extend(followups_mod.for_agent(loaded, hour, now))
             routines.extend(routines_mod.board_rows(loaded, acks))
         self._mark_in_session(followups, sessions, set(agents))
+        selfstart_mod.mark(followups, self.persist.data.get("followup_auto", {}), now)
         for a in agents.values():
             o = overrides.get(a["root"], {})
             a["display_name"] = o.get("name") or a["name"]

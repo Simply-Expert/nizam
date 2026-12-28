@@ -40,6 +40,11 @@ HEADLESS = (
     "see or decide, said in one line;\n"
     "`OUTCOME: INCOMPLETE - <reason>` when the work was not done."
 )
+SAME_AGAIN = (
+    "\nYour last run ended with `OUTCOME: NEEDS_ATTENTION - {line}`. If this run finds that same thing and "
+    "nothing else, end with that line again, word for word: the user then sees one finding with a count, "
+    "not a new one every run. If it changed, or something else turned up, write a new line."
+)
 
 
 def login_path() -> str:
@@ -176,7 +181,9 @@ def _script(r: R.Routine, env: dict, log: Path) -> dict:
         summary = f"Exit code {proc.returncode}.\n\n{out}" if out else f"Exit code {proc.returncode}, no output."
     else:
         summary = out or "Exit code 0, no output."
-    return {"status": status, "exit_code": proc.returncode, "summary": summary[-1500:],
+    return {"status": status, "exit_code": proc.returncode, "summary": R.clip_summary(summary),
+            "clears": status == "no_change" and outcome == "clear",
+            **({"finding": reason} if status == R.ATTENTION else {}),
             "duration": int(time.time() - started), "slept": int(slept)}
 
 
@@ -193,8 +200,9 @@ def _wait_for_network(limit: float = 90) -> None:
 
 def _attempt(r: R.Routine, p: Provider, exe: str, env: dict, log: Path) -> dict:
     sid = str(uuid.uuid4()) if p.takes_session_id else None
+    again = R.standing_finding(r.id)
     cmd, prompt = p.headless_command(
-        exe, sid, HEADLESS.format(name=r.name),
+        exe, sid, HEADLESS.format(name=r.name) + (SAME_AGAIN.format(line=again) if again else ""),
         f"Current date/time: {datetime.now().astimezone():%Y-%m-%d %H:%M %Z (%A)}\n\n{r.prompt}\n", r.meta)
     cmd = [*osdep.cli_argv(cmd[0]), *cmd[1:]]
 
@@ -237,7 +245,8 @@ def _attempt(r: R.Routine, p: Provider, exe: str, env: dict, log: Path) -> dict:
         summary = body or "\n".join(tail) or f"{p.cli} exited with code {proc.returncode}"
     else:
         summary = R.outcome_summary(outcome, reason, body)
-    return {"status": status, "exit_code": proc.returncode, "session": sid, "summary": summary[-1500:],
+    return {"status": status, "exit_code": proc.returncode, "session": sid, "summary": R.clip_summary(summary),
+            **({"finding": reason} if status == R.ATTENTION else {}),
             "duration": int(time.time() - started), "slept": int(slept),
             "cost": result.cost if result else None, "turns": result.turns if result else None}
 

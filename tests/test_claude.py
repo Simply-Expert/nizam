@@ -571,6 +571,7 @@ class Headless(Case):
         self.records = []
         for p in (mock.patch.object(routines, "LOCKS_DIR", store / "locks"),
                   mock.patch.object(routines, "LOGS_DIR", store / "logs"),
+                  mock.patch.object(routines, "RUNS_FILE", store / "runs.jsonl"),
                   mock.patch.object(routines, "record", self.records.append),
                   mock.patch.object(runner, "login_path", lambda: str(self.bin)),
                   mock.patch.object(runner, "POLL", 0.05), mock.patch.object(runner, "RETRY_DELAY", 0),
@@ -592,6 +593,18 @@ class Headless(Case):
 
     def calls(self):
         return [json.loads(f.read_text()) for f in sorted(self.out.glob("call*.json"))]
+
+    def test_a_run_is_told_what_its_last_run_found(self):
+        self.fake_claude({"type": "result", "is_error": False, "result": "OUTCOME: NEEDS_ATTENTION - Acme is 40 days late"})
+        path = self.routine()
+        runs = self.home / ".nizam" / "routines" / "runs.jsonl"
+        runs.parent.mkdir(parents=True, exist_ok=True)
+        runs.write_text(json.dumps({"run_id": "a", "routine": routines.load(Path(path)).id, "status": "needs_attention",
+                                    "finding": "Acme is 40 days late", "summary": "Acme is 40 days late\n\nDetails."}) + "\n")
+        self.go(path)
+        self.assertEqual(self.calls()[0]["argv"][7], runner.HEADLESS.format(name="daily")
+                         + runner.SAME_AGAIN.format(line="Acme is 40 days late"))
+        self.assertEqual(self.records[-1]["finding"], "Acme is 40 days late")
 
     def test_completed_run(self):
         self.fake_claude({"type": "result", "is_error": False, "total_cost_usd": 0.12, "num_turns": 3,
@@ -668,7 +681,12 @@ class Headless(Case):
     def test_a_script_can_say_it_found_nothing(self):
         self.go(self.routine("schedule: daily 09:30\ncommand: echo checked; echo OUTCOME: NO_CHANGE\n"))
         last = self.records[-1]
-        self.assertEqual((last["status"], last["summary"]), ("no_change", "checked"))
+        self.assertEqual((last["status"], last["summary"], last["clears"]), ("no_change", "checked", False))
+
+    def test_a_script_can_clear_what_it_found(self):
+        self.go(self.routine("schedule: daily 09:30\ncommand: echo 40 GB free; echo OUTCOME: CLEAR\n"))
+        last = self.records[-1]
+        self.assertEqual((last["status"], last["summary"], last["clears"]), ("no_change", "40 GB free", True))
 
 
 if __name__ == "__main__":

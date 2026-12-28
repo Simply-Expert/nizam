@@ -18,7 +18,7 @@ ME, STRANGER = 111, 999
 class FakeBoard:
     def __init__(self, agents, sessions=()):
         self.agents, self.sessions, self.followups, self.requests, self.invalidated = agents, list(sessions), [], [], 0
-        self.persist = SimpleNamespace(data={"prefs": {}})
+        self.persist = SimpleNamespace(data={"prefs": {}}, arm_followup=lambda fid, rec: True)
 
     def snapshot(self):
         return {"agents": self.agents, "sessions": self.sessions, "routines": [], "followups": self.followups,

@@ -1,13 +1,18 @@
+import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nizam import peers, requests as Q
+from nizam import peers, requests as Q, server, settings, timed
 
 
 class Requests(unittest.TestCase):
@@ -113,6 +118,40 @@ class Requests(unittest.TestCase):
                 Q.send(self.roots["ops"], "finance", "bounce")
             self.assertIn("started from a request", str(c.exception))
 
+    def test_the_sender_takes_one_back_until_it_is_started(self):
+        ev = Q.send(self.roots["finance"], "legal", "Check the Acme renewal")
+        for name in ("legal", "ops"):
+            with self.assertRaisesRegex(Q.Refused, "sent no request"):
+                Q.withdraw(self.roots[name], ev["id"])
+        with mock.patch.dict(os.environ, {"NIZAM_ROUTINE": "x"}), self.assertRaisesRegex(Q.Refused, "routine"):
+            Q.withdraw(self.roots["finance"], ev["id"])
+        Q.set_start(ev["id"], time.time() - 1, "auto")
+        due, = Q.timed()
+        Q.withdraw(self.roots["finance"], ev["id"])
+        self.assertEqual((Q.timed(), Q.board_rows(time.time()), Q.open_for(self.roots["legal"])), ([], [], []))
+        self.assertIsNone(Q.claim(due, time.time()))
+        with self.assertRaisesRegex(Q.Refused, "withdrawn"):
+            Q.withdraw(self.roots["finance"], ev["id"])
+        begun, taken = (Q.send(self.roots["finance"], "legal", t) for t in ("one", "two"))
+        Q.set_status(begun["id"], "started", by="user", session_id="s1")
+        Q.set_start(taken["id"], None, claimed=time.time())
+        for r in (begun, taken):
+            with self.assertRaisesRegex(Q.Refused, "already started"):
+                Q.replace(self.roots["finance"], r["id"], "new")
+        self.assertEqual(len(Q.index()), 3)
+
+    def test_replacing_one_is_a_new_request_without_the_old_approval(self):
+        sent = [Q.send(self.roots["finance"], "legal", f"ask {i}") for i in range(Q.MAX_OPEN_PER_LINK)]
+        old = sent[0]["id"]
+        Q.set_start(old, time.time() + 3600, "auto")
+        with self.assertRaisesRegex(Q.Refused, "empty"):
+            Q.replace(self.roots["finance"], old, "  ")
+        self.assertEqual(Q.index()[old]["status"], "sent")
+        new = Q.replace(self.roots["finance"], old, "ask 0, by Friday")
+        self.assertNotEqual(new["id"], old)
+        self.assertEqual((Q.index()[old]["status"], Q.index()[new["id"]]["body"]), ("withdrawn", "ask 0, by Friday"))
+        self.assertEqual((Q.timed(), len(Q.open_for(self.roots["legal"]))), ([], Q.MAX_OPEN_PER_LINK))
+
     def test_expiry_and_aging(self):
         ev = Q.send(self.roots["finance"], "legal", "old one")
         now = time.time()
@@ -137,6 +176,162 @@ class Requests(unittest.TestCase):
         self.assertEqual(len(Q._FENCE.findall(prompt)), 1)
         self.assertNotIn("\x1b", prompt)
         self.assertTrue(prompt.rstrip().endswith(f"nizam request done {ev['id']}"))
+
+    def timer(self, started, sid="sid-1"):
+        board = mock.Mock()
+        board.persist.data = {"prefs": {}}
+        start = lambda cwd, prompt="", permission_mode="", **kw: started.append((cwd, permission_mode, prompt)) or sid
+        for p in (mock.patch.object(timed.terminal, "start", start),
+                  mock.patch.object(timed.terminal, "has_display", lambda: True),
+                  mock.patch.object(timed.Timed, "_appeared", lambda self, p, sid: bool(sid)),
+                  mock.patch.object(timed.shutil, "which", lambda _: None)):
+            p.start()
+            self.addCleanup(p.stop)
+        return timed.Timed(board), board
+
+    def test_one_approved_for_a_time_starts_by_itself_once(self):
+        ev = Q.send(self.roots["finance"], "legal", "Check the Acme renewal")
+        now = time.time()
+        Q.set_start(ev["id"], now + 600, "auto", "Check the Acme renewal, clause 4 only")
+        row = Q.board_rows(now)[0]
+        self.assertEqual((row["start_mode"], bool(row["starts"])), ("auto", True))
+        started = []
+        t, board = self.timer(started)
+        t.tick(now)
+        self.assertEqual(started, [])
+        t.tick(now + 660)
+        t.tick(now + 700)
+        (cwd, mode, prompt), = started
+        self.assertEqual((cwd, mode), (str(self.roots["legal"]), "auto"))
+        self.assertIn("approved it to start by itself", prompt)
+        self.assertIn("<request from=\"finance\"", prompt)
+        self.assertIn("clause 4 only", prompt)
+        self.assertTrue(prompt.rstrip().endswith(f"nizam request done {ev['id']}"))
+        r = Q.index()[ev["id"]]
+        self.assertEqual((r["status"], r["by"], r["session_id"]), ("started", "timer", "sid-1"))
+        board.persist.rename.assert_called_once_with("sid-1", "From finance: Check the Acme renewal, clause 4 only")
+        self.assertNotIn("starts", Q.board_rows(now + 700)[0])
+
+    def test_a_start_missed_by_long_or_that_fails_goes_back_to_the_user(self):
+        now = time.time()
+        late, fails = (Q.send(self.roots["finance"], "legal", b)["id"] for b in ("Renew the lease", "File the return"))
+        Q.set_start(late, now + 600, "auto")
+        started = []
+        t, _ = self.timer(started, sid=None)
+        t.tick(now + 600 + timed.LATE_LIMIT + 5)
+        self.assertEqual(started, [])
+        Q.set_start(fails, now + 3000, "auto")
+        t.tick(now + 3010)
+        self.assertEqual(len(started), 1)
+        rows = {r["rid"]: r for r in Q.board_rows(now + 3010)}
+        self.assertTrue(rows[late]["missed"].startswith("Not started: its "))
+        self.assertTrue(rows[fails]["missed"].endswith("no session came up in a terminal window."))
+        self.assertEqual([Q.index()[i]["status"] for i in (late, fails)], ["sent", "sent"])
+        self.assertEqual(Q.timed(now + 3010), [])
+
+    def test_a_timed_one_starts_once_and_never_after_it_was_closed(self):
+        now = time.time()
+        first, second = (Q.send(self.roots["finance"], "legal", b)["id"] for b in ("Renew the lease", "File the return"))
+        Q.set_start(first, now + 60, "auto", "Renew the lease for one year only")
+        Q.set_start(second, now + 61, "auto")
+        started = []
+        t, _ = self.timer(started)
+        # While the first is starting, the user dismisses the second and another Nizam takes its turn.
+        other = timed.Timed(mock.Mock(**{"persist.data": {"prefs": {}}}))
+        slow = timed.terminal.start
+        def start(*a, **kw):
+            Q.set_status(second, "dismissed", by="user")
+            other.tick(now + 90)
+            return slow(*a, **kw)
+        with mock.patch.object(timed.terminal, "start", start):
+            t.tick(now + 90)
+        t.tick(now + 120)
+        self.assertEqual([p.split("<request")[1].split("\n")[1] for _, _, p in started], ["Renew the lease for one year only"])
+        self.assertEqual([Q.index()[i]["status"] for i in (first, second)], ["started", "dismissed"])
+        # Its text stays what was approved, through a miss, until it is approved again.
+        third = Q.send(self.roots["finance"], "legal", "Check the Acme renewal")["id"]
+        Q.set_start(third, now + 60, "auto", "Check clause 4 only")
+        self.assertIn("cancel that first", Q.timer_holds(Q.index()[third], now))
+        t.tick(now + 60 + timed.LATE_LIMIT + 5)
+        row = next(r for r in Q.board_rows(now + 4000) if r["rid"] == third)
+        self.assertEqual((row["body"], "starts" in row, Q.timer_holds(Q.index()[third], now + 4000)), ("Check clause 4 only", False, ""))
+        # One taken for starting by a Nizam that then died is neither started by hand at once nor lost.
+        Q.set_start(third, now + 5000, "auto", "Check clause 4 only")
+        seen = dict(Q.index()[third])
+        self.assertEqual(Q.claim(seen, now + 5000)["approved_body"], "Check clause 4 only")
+        self.assertIsNone(Q.claim(seen, now + 5000))
+        self.assertEqual(Q.timer_holds(Q.index()[third], now + 5010), "It is starting by itself right now")
+        row = next(r for r in Q.board_rows(now + 5000 + Q.CLAIM_SECS + 1) if r["rid"] == third)
+        self.assertEqual(row["missed"], "Not started: Nizam stopped while it was starting this.")
+
+    def test_a_window_that_came_up_late_counts_as_started(self):
+        now = time.time()
+        rid = Q.send(self.roots["finance"], "legal", "Renew the lease")["id"]
+        Q.set_start(rid, now + 60, "auto")
+        started = []
+        t, _ = self.timer(started, sid="sid-9")
+        up = {}
+        with mock.patch.object(timed.Timed, "_appeared", lambda self, p, sid: False), \
+                mock.patch.object(Q.providers, "get", lambda _=None: SimpleNamespace(runtimes=lambda: up, takes_session_id=True)):
+            t.tick(now + 90)
+            r = Q.index()[rid]
+            self.assertEqual((r["status"], r["tried"], r["missed"].endswith("no session came up in a terminal window.")),
+                             ("sent", "sid-9", True))
+            Q.set_start(rid, now + 200, "auto")
+            up["sid-9"] = SimpleNamespace(alive=True)
+            t.tick(now + 210)
+        r = Q.index()[rid]
+        self.assertEqual((len(started), r["status"], r["session_id"]), (1, "started", "sid-9"))
+
+    def test_the_board_sets_and_takes_back_a_start_time(self):
+        ev = Q.send(self.roots["finance"], "legal", "Check the Acme renewal")
+        board = SimpleNamespace(persist=SimpleNamespace(data={"prefs": {}}, rename=lambda sid, title: None),
+                                invalidate=lambda: None,
+                                snapshot=lambda: {"requests": Q.board_rows(time.time()), "agents": [], "sessions": []})
+        H = type("H", (server.Handler,), {"board": board, "log_message": lambda *a: None})
+        httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.shutdown)
+
+        def post(body, action="schedule"):
+            req = urllib.request.Request(f"http://127.0.0.1:{httpd.server_address[1]}/api/requests/{action}",
+                                         data=json.dumps({"id": "q:" + ev["id"], **body}).encode(),
+                                         headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return json.loads(e.read())
+
+        with mock.patch.object(settings, "start_mode", lambda: "acceptEdits"), \
+                mock.patch.object(peers, "route", lambda parts, body: None):
+            self.assertIn("can't read", post({"when": "soonish"})["error"])
+            r = post({"when": "+45m", "mode": "auto", "body": "Check clause 4 only"})
+            self.assertEqual((r["ok"], r["mode"]), (True, "auto"))
+            got = Q.timed()[0]
+            self.assertEqual((got["approved_body"], got["start_mode"]), ("Check clause 4 only", "auto"))
+            self.assertAlmostEqual(got["start_at"], time.time() + 45 * 60, delta=5)
+            self.assertEqual(post({"when": "+2h", "mode": "nonsense"})["mode"], "acceptEdits")
+            self.assertIn("cancel that first", post({}, "start")["error"])
+            taken = Q.claim(Q.index()[ev["id"]], time.time())
+            self.assertEqual([post({"when": w})["error"] for w in ("off", "+1h")], ["It is starting by itself right now"] * 2)
+            self.assertEqual(post({}, "start")["error"], "It is starting by itself right now")
+            Q.set_start(ev["id"], taken["approved_at"] + 3600, "auto")
+            self.assertTrue(post({"when": "off"})["ok"])
+            self.assertEqual(Q.timed(), [])
+            stale = Q.board_rows(time.time())
+            gone = {**Q.index()[ev["id"]], "status": "withdrawn"}
+            with mock.patch.object(board, "snapshot", lambda: {"requests": stale}), \
+                    mock.patch.object(Q, "index", lambda: {ev["id"]: gone}), \
+                    mock.patch.object(server.terminal, "start") as start:
+                for action in ("start", "schedule", "dismiss"):
+                    self.assertIn("withdrawn it", post({"when": "+1h"}, action)["error"])
+                start.assert_not_called()
+            with mock.patch.object(server.terminal, "start", return_value="sid-2") as start:
+                self.assertEqual(post({"was": "sent"}, "start")["session_id"], "sid-2")
+                self.assertEqual(post({"was": "sent"}, "start")["error"], "It has already started")
+            start.assert_called_once()
+            self.assertEqual(post({"when": "+45m"})["error"], "It has already started")
 
     def test_talk_follows_the_links(self):
         me, peer = Q.talk_peer(self.roots["ops"] / ".", " Legal ")
@@ -190,6 +385,9 @@ class OtherMac(unittest.TestCase):
         self.calls.append((mac, parts))
         with self.on(mac):
             try:
+                if parts[-1] == "withdraw":
+                    Q.withdraw_remote(body["id"], body["from_root"])
+                    return {"ok": True}
                 return {"ok": True, "to_root": Q.deliver(body)["to_root"]}
             except Q.Refused as e:
                 return {"error": str(e)}
@@ -220,6 +418,25 @@ class OtherMac(unittest.TestCase):
         size = Q.LOG_FILE.stat().st_size
         Q.sync("mini", rows)
         self.assertEqual(Q.LOG_FILE.stat().st_size, size)
+
+    def test_one_is_taken_back_or_replaced_there(self):
+        ev = Q.send(self.growth, "desk", "Old")
+        new = Q.replace(self.growth, ev["id"], "New")
+        with self.on("mini"):
+            self.assertEqual([r["body"] for r in Q.open_for(self.desk)], ["New"])
+            with self.assertRaises(Q.Refused):
+                Q.withdraw_remote(new["id"], "/someone/else")
+            Q.withdraw_remote(ev["id"], str(self.growth))
+            Q.set_status(new["id"], "started", by="user")
+        with self.assertRaisesRegex(Q.Refused, "already started"):
+            Q.withdraw(self.growth, new["id"])
+        self.assertEqual(Q.index()[new["id"]]["status"], "sent")
+        lost = Q.send(self.growth, "desk", "Answer got lost")
+        with self.on("mini"):
+            Q.withdraw_remote(lost["id"], str(self.growth))
+            rows = Q.handed()
+        Q.sync("mini", rows)
+        self.assertEqual([Q.index()[i]["status"] for i in (new["id"], lost["id"])], ["started", "withdrawn"])
 
     def test_junk_in_a_poll_changes_nothing(self):
         ev = Q.send(self.growth, "desk", "x")
@@ -336,6 +553,22 @@ class WayBack(unittest.TestCase):
         self.assertEqual((Q.outbox("laptop"), self.poll()), ([], []))
         with self.on("laptop"):
             self.assertEqual(Q.board_rows(time.time()), [])
+
+    def test_a_withdrawal_is_collected_unless_it_was_started_first(self):
+        never, waiting, begun = (Q.send(self.desk, "growth", t) for t in ("never", "waiting", "begun"))
+        Q.withdraw(self.desk, never["id"])
+        self.poll()
+        with self.on("laptop"):
+            self.assertNotIn(never["id"], Q.index())
+            Q.set_status(begun["id"], "started", by="user", session_id="s1")
+        for ev in (waiting, begun):
+            Q.withdraw(self.desk, ev["id"])
+        self.assertTrue(all("sent_at" not in r for r in Q.outbox("laptop")))
+        self.poll()
+        with self.on("laptop"):
+            self.assertEqual([r["rid"] for r in Q.board_rows(time.time())], [begun["id"]])
+        self.assertEqual([Q.index()[e["id"]]["status"] for e in (waiting, begun)], ["withdrawn", "started"])
+        self.assertEqual(self.poll(), [])
 
     def test_one_for_a_missing_agent_comes_back_undelivered(self):
         ev = Q.send(self.desk, "gone", "x")

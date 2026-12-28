@@ -428,6 +428,7 @@ function badges(c, late, reqs) { return `<span class="cnt">${reqs?`<b class="q" 
 function lateCount(root) { return (DATA.followups || []).filter(f => (!root || f.agent === root) && f.due !== 'upcoming' && !f.in_session).length; }
 function requestCount(root) { return (DATA.requests || []).filter(q => !root || q.agent === root).length; }
 function rtNeeds(r) { return r.failing || !!r.attention; }
+function rtRepeats(f) { return f && f.count > 1 ? `${f.count} runs` + (f.since ? `, first ${f.since}` : '') : ''; }
 function failingCount(root) { return (DATA.routines || []).filter(r => (!root || r.agent === root) && rtNeeds(r)).length; }
 function countsFor(list, root) { const c = counts(list); c.needs += failingCount(root); return c; }
 function byAgent(root) { return DATA.sessions.filter(s => s.agent === root); }
@@ -604,13 +605,13 @@ function followupsFor(agentRoot, areaRel) {
 function followupRow(f, showAgent) {
   const a = agentOf(f.agent);
   const where = (showAgent && a ? esc(a.display_name) : '') + (f.area ? (showAgent ? ' › ' : '') + esc(f.area) : '');
-  return `<div class="item fu ${f.due} ${f.in_session?'busy':''} ${CUR===f.id?'on':''}" data-id="${f.id}" ${f.in_session?'title="A session is open on this; it comes back if that session ends with the item still in the file"':''}><span class="dot fu ${f.due}">◆</span><span class="t">${esc(f.title)}</span><span class="ago due ${f.due}">${f.in_session ? 'in session · ' : ''}${esc(f.when)}</span>${where?`<span class="where">${where}</span>`:''}<span class="p">${esc((f.body || '').split('\n')[0])}</span></div>`;
+  return `<div class="item fu ${f.due} ${f.in_session?'busy':''} ${CUR===f.id?'on':''}" data-id="${f.id}" ${f.in_session?'title="A session is open on this; it comes back if that session ends with the item still in the file"':''}><span class="dot fu ${f.due}">◆</span><span class="t">${esc(f.title)}</span><span class="ago due ${f.due}">${f.auto && f.auto.state === 'missed' ? (f.lost ? '' : 'not started · ') : f.in_session ? 'in session · ' : f.auto ? 'starts by itself · ' : ''}${esc(f.when)}</span>${where?`<span class="where">${where}</span>`:''}<span class="p">${esc((f.body || '').split('\n')[0])}</span></div>`;
 }
 function requestRow(q, showAgent) {
   const a = agentOf(q.agent);
   const reply = q.kind === 'reply';
   const where = `${reply ? 'reply ' : ''}from ${esc(q.from)}` + (showAgent && a ? ` → ${esc(a.display_name)}` : '');
-  return `<div class="item rq ${CUR===q.id?'on':''}" data-id="${q.id}"><span class="dot rq ${q.age}">${reply ? '◂' : '▸'}</span><span class="t">${esc(q.title)}</span><span class="ago rq ${q.age}">${q.status === 'started' ? 'started · ' : ''}${esc(q.ago)}</span><span class="where">${where}</span></div>`;
+  return `<div class="item rq ${CUR===q.id?'on':''}" data-id="${q.id}"><span class="dot rq ${q.age}">${reply ? '◂' : '▸'}</span><span class="t">${esc(q.title)}</span><span class="ago rq ${q.age}">${q.status === 'started' ? 'started · ' : q.starting ? 'starting · ' : q.starts ? `starts ${esc(q.starts)} · ` : q.missed ? 'not started · ' : ''}${esc(q.ago)}</span><span class="where">${where}</span></div>`;
 }
 const RT_STATUS = {completed: 'Completed', no_change: 'Nothing new', needs_attention: 'Needs attention', incomplete: 'Incomplete', errored: 'Errored', timed_out: 'Timed out', running: 'Running', never: 'Never ran'};
 const RT_DOT = {completed: '✓', no_change: '–', needs_attention: '!', incomplete: '!', errored: '!', timed_out: '!', running: '◐', never: '○'};
@@ -626,7 +627,7 @@ function routineRow(r, showAgent) {
   const off = ['disabled', 'manual', 'invalid'].includes(r.state);
   const right = r.status === 'running' ? 'running' : r.next ? 'next ' + esc(r.next) : esc(r.state);
   const found = r.attention && !r.failing ? r.attention : null;
-  const line = r.error ? r.error : found ? `Needs attention ${found.when} · ${(found.summary || '').split('\n')[0]}`
+  const line = r.error ? r.error : found ? `Needs attention ${found.when}${rtRepeats(found) ? ` (${rtRepeats(found)})` : ''} · ${(found.summary || '').split('\n')[0]}`
     : r.last ? `${RT_STATUS[r.status]} ${r.last.when} · ${(r.last.summary || '').split('\n')[0]}` : r.schedule;
   const shown = found ? 'needs_attention' : r.failing ? r.status : r.status === 'needs_attention' ? 'completed'
     : ['running', 'completed', 'no_change'].includes(r.status) ? r.status : 'never';
@@ -673,7 +674,7 @@ function sweepLine() {
 function routineCard(r) {
   const found = r.attention && !r.failing ? r.attention : null, run = found || r.last || {};
   return {cls: 'needs', hint: 'Click or Enter to open it', title: r.name, nd: r.error || firstLine(run.summary) || '(no output)', why: true, chips: '',
-          side: `<span class="pill needs">${found ? 'Routine found something' : 'Routine ' + (RT_STATUS[r.status] || '').toLowerCase()}</span><span>${esc(run.when || '')}</span><button class="opt" data-ack="${r.id}" title="Stop counting this; the next run that fails or finds something counts again">Dismiss</button>`};
+          side: `<span class="pill needs">${found ? 'Routine found something' : 'Routine ' + (RT_STATUS[r.status] || '').toLowerCase()}</span><span>${esc(run.when || '')}${rtRepeats(found) ? ' · ' + esc(rtRepeats(found)) : ''}</span><button class="opt" data-ack="${r.id}" title="Stop counting this; a run that fails or finds something else counts again">Dismiss</button>`};
 }
 function homeCard(n, kind, x, tri) {
   const c = kind === 'session' ? sessionCard(x, tri) : routineCard(x);
@@ -881,7 +882,7 @@ async function startFollowup(f, btn) {
   if (_startingFollowup === f.id) return;
   _startingFollowup = f.id;
   if (btn) { btn.disabled = true; btn.textContent = 'Starting…'; }
-  const prompt = `Follow-up due ${f.date}${f.time ? ' ' + f.time : ''}: ${f.title}\n\n${(f.body || '').slice(0, 1500)}\n\nThis comes from FOLLOWUPS.md. When it is handled, record the outcome where it belongs and delete the item from that file.`;
+  const prompt = `Follow-up due ${f.date}${f.time ? ' ' + f.time : ''}: ${f.title}\n\n${(f.body || '').length > 8000 ? f.body.slice(0, 8000) + '\n[cut here; read the rest in FOLLOWUPS.md before you start]' : f.body || ''}\n\nThis comes from FOLLOWUPS.md. When it is handled, record the outcome where it belongs and delete the item from that file.`;
   let r;
   try {
     r = await api('/api/start', {cwd: f.cwd, prompt, title: f.title.slice(0, 90), followup: f.id});
@@ -904,17 +905,24 @@ function renderFollowup(d, f) {
       ${f.session_id ? `<button class="primary" id="fuOpen">Open its session</button>` : ''}
       <button ${f.session_id ? '' : 'class="primary"'} id="fuStart" title="Open a session here with this follow-up as the first prompt"${_startingFollowup === f.id ? ' disabled>Starting…' : `>${f.in_session ? 'Start another session' : 'Start session'}`}</button>
     </div>
+    ${f.auto ? `<div class="why">${f.auto.state === 'missed' ? esc(f.auto.missed) : f.auto.state === 'starting' ? 'It is starting by itself now.' : `Starts by itself ${esc(f.auto.starts)}. ${f.auto.basis === 'said' ? 'You said' : 'Standing rule'}: “${esc(f.auto.why)}”`}${f.auto.state === 'starting' ? '' : ` <button class="quiet" id="fuAutoOff">${f.auto.state === 'missed' ? 'Dismiss' : 'Cancel'}</button>`}</div>` : ''}
     <div class="msg">${esc(f.body || '(no details)')}</div>
     <div class="path">${esc(f.file)} · read-only; the agent edits this file</div>`;
   $('#fuStart').addEventListener('click', e => startFollowup(f, e.currentTarget));
+  if ($('#fuAutoOff')) $('#fuAutoOff').addEventListener('click', async () => {
+    const r = await api('/api/followups/auto', {id: f.id, off: true});
+    if (r.error) toast(r.error);
+    refresh(true);
+  });
   if (f.session_id) $('#fuOpen').addEventListener('click', () => openSession(f.session_id));
   $('#back').addEventListener('click', () => { detailOpen = false; render(); });
 }
 function renderRequest(d, q) {
   // A board refresh must not wipe the text being edited.
-  if (d.dataset.rq === q.id && document.activeElement && document.activeElement.id === 'rqBody') return;
+  if (d.dataset.rq === q.id && document.activeElement && ['rqBody', 'rqWhen', 'rqMode'].includes(document.activeElement.id)) return;
   const a = agentOf(q.agent);
-  const draft = d.dataset.rq === q.id && $('#rqBody') ? $('#rqBody').value : q.body;
+  const draft = !q.starts && !q.starting && d.dataset.rq === q.id && $('#rqBody') ? $('#rqBody').value : q.body;
+  const timing = d.dataset.rq === q.id && $('#rqWhen') ? [$('#rqWhen').value, $('#rqMode').value] : null;
   d.dataset.rq = q.id;
   const sender = q.from_session && DATA.sessions.some(s => s.id === q.from_session);
   const reply = q.kind === 'reply';
@@ -934,20 +942,39 @@ function renderRequest(d, q) {
     <h1>${esc(q.title)}</h1>
     <div class="meta">request from <b>${esc(q.from)}</b> to <b>${esc(a ? a.display_name : '')}</b> · sent ${esc(q.ago)} ago${q.status === 'started' ? ' · session started' : ''}</div>
     <div class="actions">
-      <button class="primary" id="rqStart" title="Open a session in ${esc(a ? a.display_name : '')}, in plan mode, with this text quoted as a request from ${esc(q.from)}">${q.status === 'started' ? 'Start another session' : 'Start session'}</button>
+      <button class="primary" id="rqStart" ${q.starts || q.starting ? 'disabled' : ''} title="${q.starts || q.starting ? 'It starts by itself; cancel that to start it by hand' : `Open a session in ${esc(a ? a.display_name : '')}, in plan mode, with this text quoted as a request from ${esc(q.from)}`}">${q.status === 'started' ? 'Start another session' : 'Start session'}</button>
       ${q.session_id ? `<button id="rqOpen">Open its session</button>` : ''}
       ${sender ? `<button id="rqSender" title="The session in ${esc(q.from)} that sent this">Open sender's session</button>` : ''}
       <button id="rqDismiss" title="Remove it without starting anything">Dismiss</button>
     </div>
-    <textarea class="rqbody" id="rqBody" maxlength="2000" spellcheck="false"></textarea>
-    <div class="path">Written by the agent "${esc(q.from)}", not by you. Edit it before starting if you want; the receiving agent is told to weigh it, not obey it.</div>`;
+    ${q.missed ? `<div class="why">${esc(q.missed)}</div>` : ''}
+    ${q.starts ? `<div class="why">You approved the text below to start by itself ${esc(q.starts)}, in ${esc(MODE_LABEL[q.start_mode] || q.start_mode || '')} mode. To change it, cancel first. <button class="quiet" id="rqUntime">Cancel that</button></div>` : ''}
+    ${q.starting ? `<div class="why">It is starting by itself now.</div>` : ''}
+    <textarea class="rqbody" id="rqBody" maxlength="2000" spellcheck="false" ${q.starts || q.starting ? 'readonly' : ''}></textarea>
+    ${q.status === 'sent' && !q.starts && !q.starting ? `<div class="actions rqtimed">
+      <input id="rqWhen" type="text" placeholder="2am · 23:30 · +45m · tomorrow 9am" spellcheck="false" style="width:250px">
+      <select id="rqMode" style="width:150px" title="What the session may do without asking you">${['acceptEdits', 'auto', 'default'].map(m => `<option value="${m}" ${m === (DATA.start_mode || 'acceptEdits') ? 'selected' : ''}>${MODE_LABEL[m]}</option>`).join('')}</select>
+      <button id="rqTimed" title="Approve it now: at that time a session opens in ${esc(a ? a.display_name : '')} and does this work without waiting for you. Later than 30 minutes, it is not started.">Approve to start then</button>
+    </div>` : ''}
+    <div class="path">Written by the agent "${esc(q.from)}", not by you. Edit it before starting if you want; the receiving agent is told to weigh it, not obey it. Approved for a set time, it is told you read it and to do the work.</div>`;
   $('#rqBody').value = draft;
+  if (timing && $('#rqWhen')) [$('#rqWhen').value, $('#rqMode').value] = timing;
   $('#rqStart').addEventListener('click', async () => {
-    const r = await api('/api/requests/start', {id: q.id, body: $('#rqBody').value});
+    const r = await api('/api/requests/start', {id: q.id, body: $('#rqBody').value, was: q.status});
     if (r.error) { toast(r.error); return; }
     toast('Session started in plan mode', true); setTimeout(() => refresh(true), 1500);
   });
   $('#rqDismiss').addEventListener('click', async () => { await api('/api/requests/dismiss', {id: q.id}); CUR = null; refresh(true); });
+  if ($('#rqTimed')) $('#rqTimed').addEventListener('click', async () => {
+    const r = await api('/api/requests/schedule', {id: q.id, when: $('#rqWhen').value, mode: $('#rqMode').value, body: $('#rqBody').value});
+    if (r.error) { toast(r.error); return; }
+    toast(r.at ? `It will start by itself ${r.label}` : 'Give it a time, such as 2am or +45m', !!r.at); refresh(true);
+  });
+  if ($('#rqUntime')) $('#rqUntime').addEventListener('click', async () => {
+    const r = await api('/api/requests/schedule', {id: q.id, when: 'off'});
+    if (r.error) toast(r.error);
+    refresh(true);
+  });
   if (q.session_id) $('#rqOpen').addEventListener('click', () => openSession(q.session_id));
   if (sender) $('#rqSender').addEventListener('click', () => openSession(q.from_session));
   $('#back').addEventListener('click', () => { detailOpen = false; render(); });
@@ -970,9 +997,10 @@ function renderRoutine(d, r) {
       ${earlier && earlier.session_id ? `<button data-rt="open" data-run="attention" title="Resume the run that asked for attention, with its full context">Open that run</button>` : ''}
       ${L && L.session_id ? `<button data-rt="open" title="Resume the last run as a normal session, with its full context">Open last run</button>` : ''}
       ${r.kind === 'script' && L && ['errored', 'timed_out'].includes(r.status) ? `<button id="rtFix" title="Open a session in this agent with the failure as the first prompt">Start session to fix</button>` : ''}
-      ${rtNeeds(r) ? `<button data-rt="ack" title="Stop counting this; the next run that fails or finds something counts again">Dismiss</button>` : ''}
+      ${rtNeeds(r) ? `<button data-rt="ack" title="Stop counting this; a run that fails or finds something else counts again">Dismiss</button>` : ''}
       <button class="quiet" id="rtDel" title="Open a session in this agent that deletes this routine and its schedule">Delete…</button>
     </div>
+    ${rtRepeats(r.attention) ? `<div class="why">The same finding, ${esc(rtRepeats(r.attention))}</div>` : ''}
     ${earlier ? `<div class="why">Needs attention, from the run ${esc(earlier.when)}</div><div class="msg">${esc(earlier.summary || '(no output)')}</div><div class="why">Last run</div>` : ''}
     ${L ? `<div class="msg">${esc(L.summary || '(no output)')}</div>` : `<div class="msg muted">No run recorded yet.</div>`}
     ${r.kind === 'script' ? `<div class="prompt" style="margin-top:12px">$ ${esc(r.command)}${r.about ? '\n' + esc(r.about) : ''}</div>` : ''}

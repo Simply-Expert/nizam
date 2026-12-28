@@ -37,7 +37,7 @@ SEEN_EVERY = 3600
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10",
             "-o", "ServerAliveCountMax=3"]
 FORWARDED = {("sessions",), ("start",), ("agents", "set"), ("agents", "wake"), ("agents", "sleep"),
-             ("routines",), ("requests",)}
+             ("routines",), ("requests",), ("followups",)}
 _peers: dict[str, "Peer"] = {}
 _lock = threading.Lock()
 

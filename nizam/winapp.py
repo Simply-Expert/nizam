@@ -13,7 +13,7 @@ import threading
 import time
 from xml.sax.saxutils import escape, quoteattr
 
-from . import osdep, providers, sweep, telegram, triage, update
+from . import osdep, providers, sweep, telegram, timed, triage, update
 from .launch import PID_FILE, QUIT_FLAG, Stamped, app_running
 from .paths import ensure_dirs
 from .runner import login_path
@@ -70,7 +70,9 @@ class App:
         snap = self.board.snapshot()
         needs_now = needs_you(snap)
         new_ids = set(needs_now) - self.seen_needs
-        if self.seeded and new_ids and self._notifications_on():
+        if not self.seeded:
+            new_ids = {k for k in new_ids if needs_now[k].get("always")}
+        if new_ids and self._notifications_on():
             if len(new_ids) == 1:
                 s = needs_now[next(iter(new_ids))]
                 notify(f"{s['agent_name']} needs you", f"{s['label']} · {s['title']}", self.url(s["target"]))
@@ -129,6 +131,7 @@ def run(port: int) -> int:
         telegram.start(board)
         triage.start(board)
         sweep.start(board)
+        timed.start(board)
         sys.stderr.write(f"Nizam is running: http://127.0.0.1:{port}/\n")
         return App(board, port).loop()
     finally:

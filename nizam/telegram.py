@@ -24,7 +24,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-from . import followups as followups_mod, osdep, providers, remote, requests as requests_mod
+from . import followups as followups_mod, osdep, providers, remote, requests as requests_mod, routines as routines_mod
 from .launch import PID_FILE, app_running
 from .paths import NIZAM_DIR
 from .requests import ago, load_links
@@ -436,8 +436,7 @@ class Bot:
             return
         items = needs_you(self.board.snapshot())
         if self._told is None:      # what already waited before it was turned on is not news
-            self._told = set(items)
-            return
+            self._told = {k for k, n in items.items() if not n.get("always")}
         self._told &= set(items)
         fresh = [k for k in items if k not in self._told]
         if not fresh:
@@ -674,7 +673,13 @@ class Bot:
 
     def start_followup(self, chat: int, agent: dict, f: dict) -> None:
         mode = _start_mode()
-        self._start_task(chat, agent, f["id"][2:], followups_mod.prompt(f), f["title"][:60], Path(f["cwd"]), mode)
+        auto = self.board.persist.data.get("followup_auto", {}).get(f["id"])
+        if not self.board.persist.arm_followup(f["id"], None):
+            self.send(chat, "It is starting by itself right now.")
+            return
+        rec = self._start_task(chat, agent, f["id"][2:], followups_mod.prompt(f), f["title"][:60], Path(f["cwd"]), mode)
+        if auto and not rec:
+            self.board.persist.arm_followup(f["id"], auto)
 
     def start_request(self, chat: int, agent: dict, q: dict) -> None:
         r = requests_mod.index().get(q["rid"])
@@ -682,7 +687,14 @@ class Bot:
             self.send(chat, "That request is no longer open. /followups lists the ones that are.")
             return
         reply = q["kind"] == "reply"
-        prompt = requests_mod.reply_prompt(r, r["note"]) if reply else requests_mod.launch_prompt(r, r["body"])
+        if not reply and r.get("status") == "withdrawn":
+            self.send(chat, "The agent that sent this has withdrawn it.")
+            return
+        if not reply and (held := requests_mod.timer_holds(r)):
+            self.send(chat, held + ".")
+            return
+        prompt = (requests_mod.reply_prompt(r, r["note"]) if reply
+                  else requests_mod.launch_prompt(r, r.get("approved_body") or r["body"]))
         title = f"{'Reply from' if reply else 'From'} {q['from']}: {q['title']}"[:60]
         # Plan mode, as on the board: another agent wrote this text.
         rec = self._start_task(chat, agent, q["id"][2:], prompt, title, Path(q["cwd"]), "plan")
@@ -754,6 +766,7 @@ class Bot:
             rows += [f"• {names.get(r['agent'], '')}: routine {r['name']} failed" for r in failing[:3]]
             rows += [f"• {names.get(r['agent'], '')}: {r['name']}, "
                      + next((l for l in r["attention"]["summary"].splitlines() if l.strip()), "needs attention")[:60]
+                     + routines_mod.repeats(r["attention"])
                      for r in noted[:3]]
             parts.append(f"Needs you ({len(by['needs']) + len(failing) + len(noted)})\n" + "\n".join(rows))
         if by["inbox"]:

@@ -35,7 +35,7 @@ from UserNotifications import (
 from WebKit import WKWebView, WKWebViewConfiguration, WKUserContentController
 import objc
 
-from . import chip, peers, providers, settings, sweep, telegram, terminal, triage, update
+from . import chip, peers, providers, routines, settings, sweep, telegram, terminal, timed, triage, update
 from .paths import NIZAM_DIR, ensure_dirs
 from .cli import start_update
 from .launch import BUNDLE_ID, NOTIFICATION_SOUND, PID_FILE, QUIT_FLAG, Stamped, app_running, login_enabled, set_login
@@ -1061,7 +1061,8 @@ class AppDelegate(NSObject):
                                      "sub": f"{agent_names.get(f['agent'], '')} · {when}"})
         for r in snap.get("routines", []):
             if r["failing"] or r["attention"]:
-                why = "Routine " + r["status"].replace("_", " ") if r["failing"] else "Needs attention"
+                why = "Routine " + r["status"].replace("_", " ") if r["failing"] \
+                    else (routines.headline(r["attention"]) or "Needs attention") + routines.repeats(r["attention"])
                 items["needs"].append({"id": r["id"], "title": r["name"],
                                        "sub": f"{agent_names.get(r['agent'], '')} · {why}"})
         counts = {k: len(v) for k, v in items.items()}
@@ -1081,7 +1082,9 @@ class AppDelegate(NSObject):
         self.chip_view.setNeedsDisplay_(True)
         self._sync_chip_list()
         new_ids = set(needs_now) - self.seen_needs
-        if self.seeded and new_ids and self._notifications_on():
+        if not self.seeded:
+            new_ids = {k for k in new_ids if needs_now[k].get("always")}
+        if new_ids and self._notifications_on():
             if len(new_ids) == 1:
                 s = needs_now[next(iter(new_ids))]
                 _notify(f"{s['agent_name']} needs you", f"{s['label']} · {s['title']}", s["target"])
@@ -1708,6 +1711,7 @@ def run(port: int) -> int:
     telegram.start(board)
     triage.start(board)
     sweep.start(board)
+    timed.start(board)
     app = NSApplication.sharedApplication()
     app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
     delegate = AppDelegate.alloc().initWithBoard_port_(board, port)

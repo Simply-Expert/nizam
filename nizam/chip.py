@@ -10,6 +10,7 @@ import re
 import time
 
 from . import groups as groups_mod
+from . import routines
 from .state import _ago
 
 PALETTE = ["#c2410c", "#7c3aed", "#059669", "#be185d", "#2563eb", "#0e7490", "#a16207", "#4f46e5", "#b91c1c", "#0f766e"]
@@ -170,7 +171,8 @@ def rows(snap: dict, root: str, cards: dict | None = None) -> list[dict]:
                     "sub": c["needs"] if c and s["bucket"] == "needs" else f"{s['label']} · {s['ago']}"})
     for r in snap.get("routines", []):
         if r["agent"] == root and (r["failing"] or r["attention"]):
-            why = "Routine " + r["status"].replace("_", " ") if r["failing"] else "Routine found something"
+            why = "Routine " + r["status"].replace("_", " ") if r["failing"] \
+                else (routines.headline(r["attention"]) or "Routine found something") + routines.repeats(r["attention"])
             out.append({"id": r["id"], "icon": "routine", "title": r["name"], "sub": why})
     fus = sorted((f for f in _open_followups(snap, root) if f["due"] != "upcoming"), key=lambda f: f["at"])
     for f in fus[:FOLLOWUPS_MAX]:

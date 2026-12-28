@@ -42,7 +42,7 @@ ATTENTION = "needs_attention"
 _DAYS = {"sun": 0, "mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6}
 _FRONT = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*\n?(.*)\Z", re.S)
 _TIME = re.compile(r"(?<![\d:])(\d{1,2}):(\d{2})(?!\d)")
-_OUTCOME = re.compile(r"OUTCOME:\s*\**\s*(COMPLETE|INCOMPLETE|NO[_ ]CHANGE|NEEDS[_ ]ATTENTION)\b[ \t]*[-—–:]*[ \t]*([^\n*]*)", re.I)
+_OUTCOME = re.compile(r"OUTCOME:\s*\**\s*(COMPLETE|INCOMPLETE|CLEAR|NO[_ ]CHANGE|NEEDS[_ ]ATTENTION)\b((?:(?!OUTCOME:)[^\n])*)", re.I)
 
 
 class ScheduleError(ValueError):
@@ -488,12 +488,13 @@ _runs_cache: tuple[tuple[float, int], dict] | None = None
 
 def runs_index() -> dict:
     """{'last': routine id -> latest real run, 'attention': routine id -> latest run that
-    asked for attention, 'sessions': session id -> run, 'runs': every real run, oldest first}."""
+    asked for attention, 'findings': routine id -> the runs in a row that found that same thing,
+    'sessions': session id -> run, 'runs': every real run, oldest first}."""
     global _runs_cache
     try:
         st = RUNS_FILE.stat()
     except OSError:
-        return {"last": {}, "attention": {}, "sessions": {}, "runs": []}
+        return {"last": {}, "attention": {}, "findings": {}, "sessions": {}, "runs": []}
     key = (st.st_mtime, st.st_size)
     if _runs_cache and _runs_cache[0] == key:
         return _runs_cache[1]
@@ -508,15 +509,30 @@ def runs_index() -> dict:
                 runs.setdefault(ev["run_id"], {}).update(ev)
     last: dict[str, dict] = {}
     attention: dict[str, dict] = {}
+    findings: dict[str, dict] = {}
     sessions: dict[str, dict] = {}
     for run in runs.values():
+        rid, status = run.get("routine", ""), run.get("status")
         for sid in run.get("sessions") or []:
             sessions[sid] = run
-        if run.get("status") != "skipped":
-            last[run.get("routine", "")] = run      # file order is time order
-        if run.get("status") == ATTENTION:
-            attention[run.get("routine", "")] = run
-    idx = {"last": last, "attention": attention, "sessions": sessions,
+        if status != "skipped":
+            last[rid] = run      # file order is time order
+        if status == ATTENTION:
+            attention[rid] = run
+            found, f = finding_key(run), findings.get(rid)
+            if not (f and f["live"] and found and f["key"] == found):
+                f = findings[rid] = {"first": run, "count": 0, "key": found, "live": True, "ids": set()}
+            f["count"] += 1
+            # A resumed session may have changed what the run found after it was dismissed.
+            if not run.get("resumed"):
+                f["ids"].add(run["run_id"])
+        elif run.get("clears"):
+            attention.pop(rid, None)
+            findings.pop(rid, None)
+        elif status in ("completed", "no_change") and rid in findings:
+            # It ran and did not find it, so finding it again later is news.
+            findings[rid]["live"] = False
+    idx = {"last": last, "attention": attention, "findings": findings, "sessions": sessions,
            "runs": [r for r in runs.values() if r.get("status") != "skipped"]}
     _runs_cache = (key, idx)
     return idx
@@ -551,6 +567,7 @@ def board_rows(agent, acks: dict) -> list[dict]:
         # Dismissing a run dismisses every run before it; run ids sort by start time.
         seen = acks.get(r.id) or ""
         noted = idx["attention"].get(r.id)
+        found = idx["findings"].get(r.id) or {"first": noted, "count": 1, "ids": ()}
         rows.append({
             "id": "r:" + r.id, "agent": str(r.agent_root), "area": r.area, "name": r.name,
             "kind": "script" if r.command else "agent", "command": r.command, "about": r.prompt[:600] if r.command else "",
@@ -558,8 +575,11 @@ def board_rows(agent, acks: dict) -> list[dict]:
             "state": install_state(r, inst), "error": r.error, "timeout": r.timeout,
             "next": when_label(nxt), "next_at": nxt.timestamp() if nxt else None, "status": status,
             "failing": bool(last) and status in FAILED and last["run_id"] > seen,
-            # A later quiet run does not clear what an earlier one found; only Dismiss does.
-            "attention": _brief(noted) if noted and noted["run_id"] > seen else None,
+            # A later quiet run does not clear what an earlier one found; only Dismiss or OUTCOME: CLEAR does.
+            # Finding the same thing again is one finding: told once, and dismissed with the run it was dismissed on.
+            "attention": {**_brief(noted), "count": found["count"], "first_run_id": found["first"]["run_id"],
+                          "since": when_label(found["first"].get("started"))}
+            if noted and noted["run_id"] > seen and seen not in found["ids"] else None,
             "last": last and {**_brief(last), "status": status},
         })
     return rows
@@ -576,13 +596,17 @@ def is_running(run: dict) -> bool:
 
 
 def parse_outcome(text: str) -> tuple[str | None, str, str]:
-    """(complete|no_change|needs_attention|incomplete|None, reason, text without the marker line)."""
+    """(complete|no_change|clear|needs_attention|incomplete|None, reason, text without the marker line)."""
     hits = list(_OUTCOME.finditer(text or ""))
     if not hits:
         return None, "", (text or "").strip()
     m = hits[-1]
     body = "\n".join(l for l in text.splitlines() if not _OUTCOME.search(l)).strip()
-    return m.group(1).lower().replace(" ", "_"), m.group(2).strip(), body
+    # Markdown around the marker or inside the reason must not cut the reason short.
+    reason = m.group(2).replace("*", "").lstrip(" \t-—–:").strip()
+    if reason.endswith("`") and reason.count("`") % 2:
+        reason = reason[:-1].rstrip()
+    return m.group(1).lower().replace(" ", "_"), reason, body
 
 
 def decide_status(timed_out: bool, exit_code: int | None, is_error: bool, outcome: str | None) -> str:
@@ -590,7 +614,40 @@ def decide_status(timed_out: bool, exit_code: int | None, is_error: bool, outcom
         return "timed_out"
     if exit_code != 0 or is_error:
         return "errored"
-    return {"complete": "completed", "no_change": "no_change", "needs_attention": ATTENTION}.get(outcome or "", "incomplete")
+    return {"complete": "completed", "no_change": "no_change", "clear": "no_change",
+            "needs_attention": ATTENTION}.get(outcome or "", "incomplete")
+
+
+def clip_summary(text: str, limit: int = 1500) -> str:
+    """The end of a long summary, with its opening line kept: that line is the reason for the outcome."""
+    if len(text) <= limit:
+        return text
+    head, sep, rest = text.partition("\n\n")
+    if not sep or len(head) > limit // 2:
+        return text[-limit:]
+    keep = limit - len(head) - 3
+    return f"{head}\n\n…{rest[-keep:]}"
+
+
+def headline(run: dict) -> str:
+    return next((l.strip() for l in (run.get("summary") or "").splitlines() if l.strip()), "")
+
+
+def finding_key(run: dict) -> str:
+    """What a flagged run said it found, for telling it from another finding; '' when it gave no reason."""
+    return " ".join(str(run.get("finding") or "").casefold().split())
+
+
+def repeats(found: dict) -> str:
+    """' (4 runs, first Mon 21 Dec 09:30)' for a finding that more than one run reported, else ''."""
+    n, since = found.get("count") or 1, found.get("since")
+    return f" ({n} runs" + (f", first {since})" if since else ")") if n > 1 else ""
+
+
+def standing_finding(routine_id: str) -> str:
+    """The finding line the routine's last flagged run gave, while no run since has come back without it."""
+    f = runs_index()["findings"].get(routine_id)
+    return str(runs_index()["attention"][routine_id].get("finding") or "") if f and f["live"] and f["key"] else ""
 
 
 def outcome_summary(outcome: str | None, reason: str, body: str) -> str:
@@ -608,5 +665,6 @@ def settle_resumed(run: dict, text: str, prompt_ts: float | None) -> None:
         return
     outcome, reason, body = parse_outcome(text)
     if outcome:
-        record({"run_id": run["run_id"], "status": decide_status(False, 0, False, outcome),
-                "summary": outcome_summary(outcome, reason, body)[-1500:], "resumed": prompt_ts})
+        status = decide_status(False, 0, False, outcome)
+        record({"run_id": run["run_id"], "status": status, "finding": reason if status == ATTENTION else "",
+                "summary": clip_summary(outcome_summary(outcome, reason, body)), "resumed": prompt_ts})

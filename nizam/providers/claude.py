@@ -221,6 +221,34 @@ def _assistant_text(content) -> str:
     return "\n".join(out)
 
 
+def typed(session_id: str) -> list[str]:
+    if not _SESSION_ID.match(session_id):
+        return []
+    path = next(CLAUDE_PROJECTS.glob(f"*/{session_id}.jsonl"), None)
+    out: list[str] = []
+    try:
+        with open(path or "", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if '"human"' not in line:
+                    continue
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(e, dict) or e.get("isSidechain") or e.get("isMeta"):
+                    continue
+                # A message sent while a turn runs is kept as an attachment.
+                src = e.get("attachment") if e.get("type") == "attachment" else e if e.get("type") == "user" else None
+                if not isinstance(src, dict) or (src.get("origin") or {}).get("kind") != "human":
+                    continue
+                text = _user_text(src.get("prompt") if src is not e else (e.get("message") or {}).get("content"))
+                if text and (text := _strip_system_noise(text)):
+                    out.append(text)
+    except OSError:
+        pass
+    return out
+
+
 def conversation_tail(session_id: str, chars: int) -> str:
     if not _SESSION_ID.match(session_id):
         return ""
@@ -774,6 +802,9 @@ class Claude(Provider):
         # The status is redrawn over and over, so the newest mention of each wins.
         sessions, pages = _RC_SESSION.findall(output), _RC_ENVIRONMENT.findall(output)
         return (sessions[-1] if sessions else None), (pages[-1] if pages else None)
+
+    def typed(self, session_id: str) -> list[str]:
+        return typed(session_id)
 
     def conversation_tail(self, session_id: str, chars: int) -> str:
         return conversation_tail(session_id, chars)

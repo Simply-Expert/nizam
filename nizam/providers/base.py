@@ -181,6 +181,10 @@ class Provider:
         """(the session the server opened, the page that starts new ones), as far as its output tells."""
         return None, None
 
+    def typed(self, session_id: str) -> list[str]:
+        """What a person sent in the session, without anything the tool or another agent put there."""
+        return []
+
     def conversation_tail(self, session_id: str, chars: int) -> str:
         """The last `chars` or so of a session's conversation as plain text, oldest first."""
         return ""

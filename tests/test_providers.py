@@ -103,8 +103,8 @@ class SecondProvider(unittest.TestCase):
     def test_headless_run_reports_the_id_the_tool_minted(self):
         out = self.home / "call.json"
         exe = fx.fake_cli(self, self.home, "fakecli", FAKE_CLI.format(out=str(out), sid=SID))
-        r = SimpleNamespace(name="daily", meta={}, prompt="Close the books.", cwd=self.home, timeout=30)
-        with mock.patch.object(runner, "POLL", 0.05):
+        r = SimpleNamespace(id="daily", name="daily", meta={}, prompt="Close the books.", cwd=self.home, timeout=30)
+        with mock.patch.object(runner, "POLL", 0.05), mock.patch.object(runner.R, "RUNS_FILE", self.home / "runs.jsonl"):
             res = runner._attempt(r, providers.get("fake"), str(exe), dict(os.environ), self.home / "run.log")
         call = json.loads(out.read_text())
         self.assertEqual((res["status"], res["session"], res["summary"]), ("completed", SID, "Done."))

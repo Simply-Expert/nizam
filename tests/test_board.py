@@ -338,6 +338,13 @@ class Done(BoardCase):
 
 
 class Reminders(BoardCase):
+    def test_a_finding_found_again_keeps_its_key(self):
+        row = lambda run, first=None: {"id": "r:x", "agent": "/w", "name": "review", "failing": False, "status": "needs_attention",
+                                       "attention": {"run_id": run, "summary": "Not posted", **({"first_run_id": first} if first else {})}}
+        keys = lambda r: list(state.needs_you({"agents": [], "sessions": [], "routines": [r]}))
+        self.assertEqual(keys(row("b", "a")), keys(row("c", "a")))
+        self.assertEqual(keys(row("b")), ["r:x:b"])
+
     def test_later_until_due_then_needs_you(self):
         self.chat(); self.live()
         self.board.persist.remind(SID, self.now + 3600)

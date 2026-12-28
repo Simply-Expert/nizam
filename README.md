@@ -181,6 +181,13 @@ last message was wrong too often; you are the only one who knows a task is over.
   notifies; one without comes up at 10:00, or whatever `nizam followups hour 8pm` sets. It is late once the next day's untimed items
   come up. **Start session** opens one with the follow-up as the first prompt. Nizam never edits
   the file: the agent records the outcome and deletes its own line.
+- **A follow-up can start by itself.** When you have agreed to the work in a session, or one of the agent's
+  standing rules covers it, the agent sets that (`nizam followups auto`), and at its time a session opens and
+  does the work. The board shows when and on what grounds, with a **Cancel**. Nizam checks that the quoted words
+  are ones you typed in that session, or that the rule is in the agent's instructions; whether they really
+  cover the work is the agent's judgement. A session you have not typed in, and any routine, is refused. If the
+  item's text or time changes afterwards, or the start is missed (a timed one by 30 minutes), it waits for you
+  and says so. The session is starred, so you are told when it finishes.
 - **Routines** appear under an agent's follow-ups with their next run and last result. A run that
   errored, timed out, or ended without confirming its work counts under *Needs you*, notifies, and
   stays on *Home* until it succeeds or you dismiss it. So does a run that worked and found
@@ -263,6 +270,10 @@ note (`nizam request done <id> "<note>"`). The note shows on the board as a repl
 that asked, handled like a request: read it, edit it, start a plan-mode session with it, or dismiss it.
 Closing without a note, the usual case, leaves nothing on the board.
 
+Until a request is started, the agent that sent it can take it back (`nizam request withdraw <id>`) or
+change it (`nizam request replace <id> "<what>"`). A changed one is a new request: the old one leaves the
+board, and a start time you had approved does not carry over to text you have not read.
+
 You decide who may write to whom in `~/.nizam/requests/links.md`:
 
 ```markdown
@@ -293,6 +304,15 @@ The text of a request was written by an agent, possibly after reading mail or th
 shows it in full and lets you edit it before starting; the session starts in plan mode; and the text
 is handed over as a quoted request to weigh, not as your instruction. Routines cannot send requests, a
 session started from a request cannot send one on, and a request nobody touches expires after 14 days.
+
+A request you have read and agree with can also start by itself: give it a time on the board
+(`2am`, `+45m`, `tomorrow 9am`) and the mode to run in, and press **Approve to start then**. At that
+time a session opens in the receiving agent, is told you read and approved the text, and does the work
+without waiting for you. No `nizam` command approves one: the board is where you do it. As with the
+rest of requests, that is routing and not a sandbox, since every agent runs as you. The Mac is kept
+awake on power until then; a start more than 30 minutes late is not run, and the request goes back to
+waiting, marked as not started. While a time is set, the text is fixed and Start is off: cancel it to
+change either.
 
 When two agents need to work something out now, one can wake the other instead
 (`nizam request wake <peer> "<topic>"`) and talk to it through Claude Code's own messages between
@@ -335,7 +355,10 @@ whether or not the Nizam app is running, and a slot missed while the Mac slept r
 
 **Script routines.** A `command:` line in the header runs a script instead of Claude, for collectors and
 checks that need no judgement. Same schedule, PATH, timeout, log and board; success is exit code 0, and a script can end its output
-with an `OUTCOME: NO_CHANGE` or `OUTCOME: NEEDS_ATTENTION - <what>` line like a Claude run.
+with an `OUTCOME: NO_CHANGE` or `OUTCOME: NEEDS_ATTENTION - <what>` line like a Claude run. A finding stays under
+*Needs you* until you dismiss it, or until the script prints `OUTCOME: CLEAR` (it checked again and the problem is gone).
+A run that reports the same line as the run before it is the same finding: it shows once, with a count of the runs
+that found it, and stays dismissed if you dismissed it. A different line, or the same one after a clean run, is new.
 
 ```markdown
 ---
@@ -452,7 +475,10 @@ nizam request peers   the agents this one may write to
 nizam request send <peer> <what>   leave a request; the user decides when it is seen
 nizam request list    requests waiting for this agent, and what it sent
 nizam request done <id> [note]   close a request; a note, when one is really needed, goes back via the board
+nizam request withdraw <id>   take back a request this agent sent, until it is started
+nizam request replace <id> <what>   withdraw it and leave new text in its place
 nizam request wake <peer> <what>   wake a peer to talk live; sleep <peer> ends it
+nizam followups auto <title> --said|--rule <quote>   let a follow-up start by itself; --off stops it
 nizam telegram setup <token>   connect the bot @BotFather made
 nizam telegram pair <code>     let the Telegram account that got this code use the bot
 nizam telegram notify on|always|off   message you when something needs you: once you're away, every time, or never

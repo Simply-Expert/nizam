@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import home, osdep, peers, reminders, routines, settings, sweep, telegram, terminal, triage
+from . import home, osdep, peers, reminders, routines, selfstart, settings, sweep, telegram, terminal, timed, triage
 from .agents import display_path, load_agent
 from .paths import PORT_FILE, ensure_dirs
 from .state import LOOKBACK, Board
@@ -107,13 +107,17 @@ class Handler(BaseHTTPRequestHandler):
         return {"ok": False, "error": "Couldn't start it in tmux on that Mac; is tmux installed there?"}
 
     def _other_mac(self, action: str, body: dict):
-        """What another Mac asks of this one: keep a request, hear how some ended, wake an agent, let it sleep."""
+        """What another Mac asks of this one: keep a request or drop it, hear how some ended, wake an agent, let it sleep."""
         from . import remote, requests
         try:
             if action == "deliver":
                 ev = requests.deliver(body)
                 self.board.invalidate()
                 return self._json({"ok": True, "to_root": ev["to_root"]})
+            if action == "withdraw":
+                requests.withdraw_remote(str(body.get("id") or ""), str(body.get("from_root") or ""))
+                self.board.invalidate()
+                return self._json({"ok": True})
             if action == "outcomes":
                 requests.sync(self._from(), body.get("rows"))
                 self.board.invalidate()
@@ -261,15 +265,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "cwd must be an existing folder"}, 400)
             if body.get("worktree") and not terminal.git_root(cwd):
                 return self._json({"error": "Not a git repository, so no worktree can be created"}, 400)
+            fu = next((f for f in b.snapshot().get("followups", []) if f["id"] == body.get("followup")), None)
+            auto = fu and b.persist.data.get("followup_auto", {}).get(fu["id"])
+            if fu and not b.persist.arm_followup(fu["id"], None):
+                return self._json({"error": "It is starting by itself right now"}, 400)
             sid = terminal.start(cwd, prompt=str(body.get("prompt") or ""),
                                  permission_mode=settings.mode_or_mine(body.get("permission_mode")),
                                  worktree=bool(body.get("worktree")), paste_only=bool(body.get("paste")),
                                  launcher=term if body.get("worktree") else launcher,
                                  remote=terminal.remote_for(prefs, str(body.get("title") or "")))
+            if auto and not sid and launcher != terminal.DESKTOP:
+                b.persist.arm_followup(fu["id"], auto)
             b.persist.set_pref("last_start", {"cwd": cwd, "at": time.time()})
             if sid and body.get("title"):
                 b.persist.rename(sid, str(body["title"]))
-            fu = next((f for f in b.snapshot().get("followups", []) if f["id"] == body.get("followup")), None)
             if sid and fu:
                 b.persist.link_followup(fu["id"], fu["agent"], sid)
                 b.invalidate()
@@ -277,6 +286,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": bool(sid), "session_id": sid, "tmux": sid and terminal.tmux_name(sid),
                                    **({} if sid else {"error": "Couldn't start it in tmux on that Mac"})})
             return self._json({"ok": True, "session_id": sid})
+
+        if parts == ["api", "followups", "auto"]:
+            fid = str(body.get("id") or "")
+            if body.get("off"):
+                if not b.persist.arm_followup(fid, None):
+                    return self._json({"error": "It is starting by itself right now"}, 400)
+                b.invalidate()
+                return self._json({"ok": True})
+            try:
+                f = selfstart.arm(b, fid, str(body.get("session") or ""), str(body.get("said") or ""),
+                                  str(body.get("rule") or ""))
+            except selfstart.Refused as e:
+                return self._json({"error": str(e)}, 400)
+            return self._json({"ok": True, "title": f["title"], "starts": reminders.spoken(f["at"], time.time())})
 
         if parts == ["api", "sessions", "done-all"]:
             want_agent = body.get("agent")
@@ -353,8 +376,9 @@ class Handler(BaseHTTPRequestHandler):
                 msgs = routines.sync([Path(r["agent"])])
                 b.invalidate()
                 return self._json({"ok": not any(m.startswith("!") for m in msgs), "messages": msgs})
-            elif parts[2] == "ack" and r["last"]:
-                b.persist.ack_routine(r["id"][2:], r["last"]["run_id"])
+            elif parts[2] == "ack" and (seen := [x["run_id"] for x in (r["attention"], r["failing"] and r["last"]) if x]):
+                # Only what is on show: a run still going may yet find something nobody has seen.
+                b.persist.ack_routine(r["id"][2:], max(seen))
             elif parts[2] == "open" and (run := r["attention"] if body.get("run") == "attention" else r["last"]) \
                     and run["session_id"]:
                 s = self._session(run["session_id"])
@@ -377,7 +401,7 @@ class Handler(BaseHTTPRequestHandler):
             b.invalidate()
             return self._json({"ok": True})
 
-        if peer and parts[:2] == ["api", "requests"] and parts[2:] in (["deliver"], ["outcomes"], ["talk"], ["sleep"]):
+        if peer and parts[:2] == ["api", "requests"] and parts[2:] in (["deliver"], ["withdraw"], ["outcomes"], ["talk"], ["sleep"]):
             return self._other_mac(parts[2], body)
 
         if parts[:2] == ["api", "requests"] and len(parts) == 3:
@@ -386,6 +410,9 @@ class Handler(BaseHTTPRequestHandler):
             r = requests.index().get(q["rid"]) if q else None
             if not r:
                 return self._json({"error": "unknown request"}, 404)
+            if q["kind"] == "request" and r["status"] == "withdrawn":
+                b.invalidate()
+                return self._json({"error": "The agent that sent this has withdrawn it"}, 400)
             if q["kind"] == "reply" and parts[2] == "start":
                 if not Path(r["from_root"]).is_dir():
                     return self._json({"error": "That agent's folder is missing"}, 400)
@@ -410,16 +437,45 @@ class Handler(BaseHTTPRequestHandler):
                 text = requests.clean(str(body["body"])) if "body" in body else r["body"]
                 if not text:
                     return self._json({"error": "The request is empty; dismiss it instead"}, 400)
-                # Plan mode: another agent wrote this text, so nothing is edited before the user has read the reply.
-                sid = terminal.start(r["to_root"], prompt=requests.launch_prompt(r, text), permission_mode="plan",
-                                     paste_only=bool(body.get("paste")), launcher=term,
-                                     remote=terminal.remote_for(prefs, f"From {r['from']}: {q['title']}"[:90]))
-                requests.set_status(r["id"], "started", by="user", session_id=sid,
-                                    **({"edited": text} if text != r["body"] else {}))
+                with requests.starting:
+                    requests.came_up(r)
+                    r = requests.index()[r["id"]]
+                    if held := requests.timer_holds(r):
+                        return self._json({"error": held}, 400)
+                    if body.get("was") == "sent" and r["status"] != "sent":
+                        return self._json({"error": "It has already started"}, 400)
+                    # Plan mode: another agent wrote this text, so nothing is edited before the user has read the reply.
+                    sid = terminal.start(r["to_root"], prompt=requests.launch_prompt(r, text), permission_mode="plan",
+                                         paste_only=bool(body.get("paste")), launcher=term,
+                                         remote=terminal.remote_for(prefs, f"From {r['from']}: {q['title']}"[:90]))
+                    requests.set_status(r["id"], "started", by="user", session_id=sid,
+                                        **({"edited": text} if text != r["body"] else {}))
                 if sid:
                     b.persist.rename(sid, f"From {r['from']}: {q['title']}"[:90])
                 b.invalidate()
                 return self._json({"ok": True, "session_id": sid, **({"tmux": sid and terminal.tmux_name(sid)} if peer else {})})
+            if parts[2] == "schedule" and q["kind"] == "request":
+                now = time.time()
+                try:
+                    at = reminders.parse(str(body.get("when", "")), now)
+                except ValueError as e:
+                    return self._json({"error": str(e)}, 400)
+                text = requests.clean(str(body["body"])) if "body" in body else r["body"]
+                if requests.came_up(r):
+                    r = requests.index()[r["id"]]
+                # Taking the time back counts too: told it was cancelled, the user would not expect it to run.
+                if r["status"] != "sent":
+                    return self._json({"error": "It has already started"}, 400)
+                if (held := requests.timer_holds(r)).endswith("right now"):
+                    return self._json({"error": held}, 400)
+                if at and not text:
+                    return self._json({"error": "The request is empty; dismiss it instead"}, 400)
+                if at and at - r["sent_at"] >= requests.EXPIRE_AFTER:
+                    return self._json({"error": "This request expires before then; pick an earlier time"}, 400)
+                mode = settings.mode_or_mine(body.get("mode"))
+                requests.set_start(r["id"], at, mode if at else "", text if at and text != r["body"] else "")
+                b.invalidate()
+                return self._json({"ok": True, "at": at, "label": at and reminders.label(at, now), "mode": mode})
             if parts[2] == "dismiss":
                 requests.set_status(r["id"], "dismissed", by="user")
                 b.invalidate()
@@ -488,6 +544,7 @@ def serve(port: int = DEFAULT_PORT, open_browser: bool = False) -> None:
     httpd = make_server(board, port)
     triage.start(board)
     sweep.start(board)
+    timed.start(board)
     if open_browser:
         threading.Timer(0.5, lambda: osdep.open_url(f"http://127.0.0.1:{port}/")).start()
     print(f"nizam: http://127.0.0.1:{port}/", flush=True)
