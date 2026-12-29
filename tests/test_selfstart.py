@@ -1,3 +1,4 @@
+import os
 import time
 import unittest
 from datetime import datetime
@@ -170,6 +171,14 @@ class SelfStart(BoardCase):
         (self.agent / "FOLLOWUPS.md").write_text(text + "\n")
         self.tick(20)
         self.assertEqual(len(self.opened), 1)
+
+    def test_two_saves_in_the_same_moment_are_both_seen(self):
+        path = self.agent / "FOLLOWUPS.md"
+        title, at = self.item()["title"], path.stat().st_mtime_ns
+        path.write_text(path.read_text().replace(title, title + " again"))
+        os.utime(path, ns=(at, at))
+        self.board.invalidate()
+        self.assertEqual(self.item()["title"], title + " again")
 
     def labels(self):
         return [v["label"] for v in state.needs_you(self.board.snapshot(0)).values()]

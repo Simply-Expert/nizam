@@ -23,16 +23,17 @@ _TAG = re.compile(r"^\[([^\]]+)\]\s*(.*)$")
 _HEAD = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2})(?:\s*\([^)]*\))?"
                    r"(?:\s+(\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?|\d{1,2}:\d{2})(?![\w:]))?"
                    r"\s*(?:[—–-]+\s*)?(.*)$", re.IGNORECASE)
-_cache: dict[Path, tuple[float, list[dict]]] = {}
+_cache: dict[Path, tuple[tuple[int, int], list[dict]]] = {}
 
 
 def _parse(path: Path) -> list[dict]:
     try:
-        mtime = path.stat().st_mtime
+        st = path.stat()
+        key = (st.st_mtime_ns, st.st_size)
     except OSError:
         return []
     hit = _cache.get(path)
-    if hit and hit[0] == mtime:
+    if hit and hit[0] == key:
         return hit[1]
     items: list[dict] = []
     cur: dict | None = None
@@ -57,7 +58,7 @@ def _parse(path: Path) -> list[dict]:
             cur["body"].append(line)
     for it in items:
         it["body"] = "\n".join(it["body"]).strip()
-    _cache[path] = (mtime, items)
+    _cache[path] = (key, items)
     return items
 
 
