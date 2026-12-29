@@ -1065,6 +1065,10 @@ class AppDelegate(NSObject):
                     else (routines.headline(r["attention"]) or "Needs attention") + routines.repeats(r["attention"])
                 items["needs"].append({"id": r["id"], "title": r["name"],
                                        "sub": f"{agent_names.get(r['agent'], '')} · {why}"})
+        for q in snap.get("requests", []):
+            if q.get("stuck"):
+                items["needs"].append({"id": q["id"], "title": q["title"],
+                                       "sub": f"{agent_names.get(q['agent'], '')} · {q['stuck'][:80]}"})
         counts = {k: len(v) for k, v in items.items()}
         limits = snap.get("limits", [])
         items[LIMITS] = _limit_rows(limits)

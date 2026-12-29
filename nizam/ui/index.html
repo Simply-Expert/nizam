@@ -224,6 +224,19 @@ button.opt:hover { border-color: var(--accent); color: var(--accent); }
 .rbar i.ok, .rleg i.ok { background: var(--inbox); } .rbar i.quiet, .rleg i.quiet { background: var(--muted); opacity: .45; }
 .rbar i.found, .rleg i.found { background: var(--working); } .rbar i.failed, .rleg i.failed { background: var(--needs); }
 .rbar i.running, .rleg i.running { background: var(--accent); }
+.dot.lk { color: var(--muted); } .p .lk.answer { color: var(--accent); } .p .lk.work { color: var(--inbox); }
+.detail .msg + .rqbody, .detail .meta + .msg { margin-top: 12px; }
+.lkh { font-size: 14px; margin: 18px 0 6px; }
+.way { max-width: 820px; } .way .note, .way .about { color: var(--muted); margin: 0 0 8px; }
+.lvls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.lvl { display: flex; gap: 8px; align-items: center; padding: 7px 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; background: var(--panel); }
+.lvl.on { border-color: var(--accent); background: var(--accent-bg); }
+.lvl input { width: auto; margin: 0; }
+[data-remove] { font-weight: normal; margin-left: 6px; }
+.gone { display: flex; align-items: center; gap: 8px; padding: 10px 12px; color: var(--muted); border-bottom: 1px solid var(--line); } .gone span { flex: 1; min-width: 0; }
+.lklimit { width: 64px; margin: 0 4px; }
+.hist { padding: 10px 0; border-bottom: 1px solid var(--line); max-width: 820px; overflow-wrap: anywhere; }
+.hist .ask { white-space: pre-wrap; } .hist .res { white-space: pre-wrap; color: var(--muted); margin-top: 4px; }
 @media (min-width: 1180px) {
   .tview { max-width: 1320px; display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 0 32px; align-items: start; }
   .tview .strips { position: sticky; top: 22px; margin-top: 26px; border-top: 0; border-left: 1px solid var(--line); padding: 0 0 0 22px; }
@@ -389,7 +402,7 @@ if (CUR) SEL = pageFor(CUR);
 if (SEL.triage) SEL = {home: true};
 const NATIVE = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nizam;
 let SETTINGS = new URLSearchParams(location.search).get('settings') === '1', SET = null, _setKey = null;
-function pageFor(id) { return /^(@[^:]*:)?[fq]:/.test(id) ? {agent: null, area: null} : {home: true}; }
+function pageFor(id) { if (/^(@[^:]*:)?q:/.test(id) && DATA && homeItems().some(i => i.x.id === id)) return {home: true}; return /^(@[^:]*:)?[fq]:/.test(id) ? {agent: null, area: null} : {home: true}; }
 function nizamSelect(id) { SEL = pageFor(id); CUR = id; detailOpen = true; SETTINGS = false; refresh(true); }
 function nizamAgent(root) { SEL = {agent: root, area: null}; save('sel', SEL); CUR = null; detailOpen = false; SETTINGS = false; refresh(true); }
 if (new URLSearchParams(location.search).get('agent')) SEL = {agent: new URLSearchParams(location.search).get('agent'), area: null};
@@ -611,7 +624,63 @@ function requestRow(q, showAgent) {
   const a = agentOf(q.agent);
   const reply = q.kind === 'reply';
   const where = `${reply ? 'reply ' : ''}from ${esc(q.from)}` + (showAgent && a ? ` → ${esc(a.display_name)}` : '');
-  return `<div class="item rq ${CUR===q.id?'on':''}" data-id="${q.id}"><span class="dot rq ${q.age}">${reply ? '◂' : '▸'}</span><span class="t">${esc(q.title)}</span><span class="ago rq ${q.age}">${q.status === 'started' ? 'started · ' : q.starting ? 'starting · ' : q.starts ? `starts ${esc(q.starts)} · ` : q.missed ? 'not started · ' : ''}${esc(q.ago)}</span><span class="where">${where}</span></div>`;
+  return `<div class="item rq ${CUR===q.id?'on':''}" data-id="${q.id}"><span class="dot rq ${q.age}">${reply ? '◂' : '▸'}</span><span class="t">${esc(q.title)}</span><span class="ago rq ${q.age}">${q.stuck ? 'needs you · ' : q.run === 'running' ? 'running · ' : q.status === 'started' ? 'started · ' : q.auto ? (DATA.links_paused ? 'paused · ' : 'starts by itself · ') : q.starting ? 'starting · ' : q.starts ? `starts ${esc(q.starts)} · ` : q.missed ? 'not started · ' : ''}${esc(q.ago)}</span><span class="where">${where}</span></div>`;
+}
+const LEVELS = {wait: ['Waits for you', 'Nothing starts until you start it.'], answer: ['Answers only', 'Only answers questions, in the background. Anything to upload, edit or send comes back to you.'],
+                work: ['Does the work', 'Does it in the background and answers with the result, within that agent’s own rules.']};
+function sameRoot(root, a) {
+  if (root === a) return true;
+  const m = /^(@[^:]+:)?~\/(.*)$/.exec(root);
+  return !!m && a.startsWith(m[1] || '/') && a.endsWith('/' + m[2]);
+}
+function linkRoot(l, end) { const a = DATA.agents.find(x => sameRoot(l[end + '_root'], x.root)); return a ? a.root : l[end + '_root']; }
+function linkName(l, end) { const a = DATA.agents.find(x => sameRoot(l[end + '_root'], x.root)); return a ? a.display_name : l[end]; }
+// Every link between the same two agents, whichever way it goes.
+function pairOf(l) {
+  const key = x => [linkRoot(x, 'from'), linkRoot(x, 'to')].sort().join('\n'), k = key(l);
+  return (DATA.agent_links || []).filter(x => key(x) === k).sort((x, y) => x.id < y.id ? -1 : 1);
+}
+function linkUse(ls) {
+  const n = k => ls.reduce((t, l) => t + l[k], 0), r = n('requests'), w = n('wakes');
+  return [r && `${r} request${r > 1 ? 's' : ''}`, w && `${w} wake-up${w > 1 ? 's' : ''}`].filter(Boolean).join(', ');
+}
+function linkLately(ls) { return ls.flatMap(l => l.history.map(h => ({...h, by: linkName(l, 'from')}))).sort((x, y) => y.at - x.at).slice(0, 15); }
+function connectionsOf(root) {
+  const seen = new Set(), out = [];
+  for (const l of DATA.agent_links || []) {
+    const from = linkRoot(l, 'from'), to = linkRoot(l, 'to');
+    if (seen.has(l.id) || (from !== root && to !== root)) continue;
+    const ls = pairOf(l), end = from === root ? 'to' : 'from';
+    ls.forEach(x => seen.add(x.id));
+    out.push({id: ls[0].id, ls, name: linkName(l, end), asks: ls.filter(x => linkRoot(x, 'to') === root), asked: ls.filter(x => linkRoot(x, 'to') !== root),
+              n: ls.reduce((t, x) => t + x.requests + x.wakes, 0), last: linkLately(ls)[0]});
+  }
+  return out.sort((x, y) => y.n - x.n || x.name.localeCompare(y.name));
+}
+// Taken away since this page was opened, so each can be put back.
+let removedLinks = [];
+function removedRows(root) {
+  return removedLinks.filter(x => x.roots.includes(root)).map(x => `<div class="gone"><span>Removed: ${esc(x.text)}</span><button class="quiet" data-undo="${esc(x.id)}">Undo</button></div>`).join('');
+}
+function wireUndo(el) {
+  el.querySelectorAll('[data-undo]').forEach(b => b.addEventListener('click', async e => {
+    e.stopPropagation();
+    const r = await api('/api/links/restore', {id: b.dataset.undo});
+    if (r.error) { toast(r.error); return; }
+    removedLinks = removedLinks.filter(x => x.id !== b.dataset.undo); CUR = b.dataset.undo; refresh(true);
+  }));
+}
+async function removeLink(l) {
+  const from = linkName(l, 'from'), to = linkName(l, 'to');
+  if (!await confirmBox(`Stop ${from} asking ${to}?`, `${from} can no longer send ${to} requests or wake it. Requests already sent stay on the board but won't start by themselves.`, 'Remove')) return;
+  const other = pairOf(l).find(x => x.id !== l.id), r = await api('/api/links/remove', {id: l.id});
+  if (r.error) { toast(r.error); return; }
+  removedLinks = [...removedLinks.filter(x => x.id !== l.id), {id: l.id, roots: [linkRoot(l, 'from'), linkRoot(l, 'to')], text: `${from} asks ${to}`}];
+  CUR = other ? other.id : null; detailOpen = detailOpen && !!other; delete $('#detail').dataset.lk; refresh(true);
+}
+function connectionRow(c) {
+  const lv = (what, ls) => ls.length ? [`${what}: ` + [...new Set(ls.map(l => l.level))].map(k => `<span class="lk ${k}">${LEVELS[k][0]}</span>`).join(', ')] : [];
+  return `<div class="item lk ${c.ls.some(l => l.id === CUR) ? 'on' : ''}" data-id="${esc(c.id)}"><span class="dot lk">${c.asks.length && c.asked.length ? '↔' : c.asked.length ? '→' : '←'}</span><span class="t">${esc(c.name)}</span><span class="ago">${c.last ? esc(c.last.ago) : ''}</span><span class="p">${[...lv('asks', c.asks), ...lv('can be asked', c.asked)].join(' · ')}</span>${c.n ? `<span class="p">${esc(linkUse(c.ls))}</span>` : ''}</div>`;
 }
 const RT_STATUS = {completed: 'Completed', no_change: 'Nothing new', needs_attention: 'Needs attention', incomplete: 'Incomplete', errored: 'Errored', timed_out: 'Timed out', running: 'Running', never: 'Never ran'};
 const RT_DOT = {completed: '✓', no_change: '–', needs_attention: '!', incomplete: '!', errored: '!', timed_out: '!', running: '◐', never: '○'};
@@ -644,7 +713,7 @@ function sessionRow(s) {
 const KIND = {decide: 'decide', approve: 'approve', answer: 'answer', review: 'review', unblock: 'unblock', fyi: 'FYI'};
 function goHome() { SEL = {home: true}; save('sel', SEL); CUR = null; detailOpen = false; SETTINGS = false; FRESH = true; render(); }
 function homeItems() {
-  const maps = {session: DATA.sessions, routine: DATA.routines || []};
+  const maps = {session: DATA.sessions, routine: DATA.routines || [], request: DATA.requests || []};
   return ((DATA.home || {}).queue || []).map(q => ({kind: q.kind, x: (maps[q.kind] || []).find(v => v.id === q.id)})).filter(i => i.x);
 }
 function firstLine(t) { return (t || '').split('\n').map(l => l.trim()).find(Boolean) || ''; }
@@ -676,8 +745,12 @@ function routineCard(r) {
   return {cls: 'needs', hint: 'Click or Enter to open it', title: r.name, nd: r.error || firstLine(run.summary) || '(no output)', why: true, chips: '',
           side: `<span class="pill needs">${found ? 'Routine found something' : 'Routine ' + (RT_STATUS[r.status] || '').toLowerCase()}</span><span>${esc(run.when || '')}${rtRepeats(found) ? ' · ' + esc(rtRepeats(found)) : ''}</span><button class="opt" data-ack="${r.id}" title="Stop counting this; a run that fails or finds something else counts again">Dismiss</button>`};
 }
+function requestCard(q) {
+  return {cls: 'needs', hint: 'Click or Enter to open it', title: q.title, nd: q.stuck, why: true, chips: '',
+          side: `<span class="pill needs">Request from ${esc(q.from)}</span><span>${esc(q.run_ago || q.ago)}</span><button class="opt" data-rqdismiss="${q.id}" title="Remove it without doing more">Dismiss</button>`};
+}
 function homeCard(n, kind, x, tri) {
-  const c = kind === 'session' ? sessionCard(x, tri) : routineCard(x);
+  const c = kind === 'session' ? sessionCard(x, tri) : kind === 'request' ? requestCard(x) : routineCard(x);
   const a = agentOf(x.agent);
   return `<div class="item tri ${c.cls} ${CUR===x.id?'on':''}" data-id="${x.id}" data-kind="${kind}" data-cue="${kind === 'session' ? '↗' : '›'}" data-go="${kind === 'session' ? (x.live ? 'Jump to' : 'Resume') : 'Details'}" title="${c.hint}">
     <span class="num">${n + 1}</span>
@@ -733,7 +806,7 @@ function homeStrips() {
 }
 function openItem(id) {
   if (!id) return;
-  if (!/^(@[a-z0-9-]+:)?[frq]:/.test(id)) return openSession(id);
+  if (!/^(@[a-z0-9-]+:)?[frql]:/.test(id)) return openSession(id);
   if (SEL.home) { CUR = id; detailOpen = true; render(); }
 }
 function renderHome() {
@@ -764,6 +837,7 @@ function renderHome() {
   el.querySelectorAll('[data-reply]').forEach(b => b.addEventListener('click', e => { e.stopPropagation(); replyAndJump(b.closest('[data-id]').dataset.id, b.dataset.reply); }));
   el.querySelectorAll('[data-done]').forEach(b => b.addEventListener('click', async e => { e.stopPropagation(); await api(`/api/sessions/${b.dataset.done}/done`, {}); refresh(true); }));
   el.querySelectorAll('[data-ack]').forEach(b => b.addEventListener('click', async e => { e.stopPropagation(); await api('/api/routines/ack', {id: b.dataset.ack}); refresh(true); }));
+  el.querySelectorAll('[data-rqdismiss]').forEach(b => b.addEventListener('click', async e => { e.stopPropagation(); await api('/api/requests/dismiss', {id: b.dataset.rqdismiss}); refresh(true); }));
   const re = el.querySelector('[data-reorder]'); if (re) re.addEventListener('click', applyOrder);
   const sc = el.querySelector('[data-swclosed]'); if (sc) sc.addEventListener('click', () => { swOpen = !swOpen; render(); });
   el.querySelectorAll('[data-reopen]').forEach(b => b.addEventListener('click', async () => { await api(`/api/sessions/${b.dataset.reopen}/reopen`, {}); refresh(true); }));
@@ -834,15 +908,26 @@ function renderList() {
     rqs.forEach(q => NAV.push(q.id));
     return section('rq', 'Requests', rqs.length) + rqs.map(q => requestRow(q, false)).join('');
   };
+  const cons = SEL.area ? [] : connectionsOf(SEL.agent);
+  const lkHtml = () => {
+    if (!cons.length) return '';
+    const open = folded.includes('lkopen'), quiet = c => !c.n && c.ls.every(l => l.level === 'wait');
+    const rest = cons.filter(quiet), shown = [...cons.filter(c => !quiet(c)), ...rest.filter(c => open || c.ls.some(l => l.id === CUR))];
+    const row = c => { NAV.push(c.ls.some(l => l.id === CUR) ? CUR : c.id); return connectionRow(c); };
+    return section('rq', 'Connections', cons.length + (DATA.links_paused ? ' · paused' : '')) + shown.map(row).join('')
+      + (rest.length ? `<div class="lsec fold ${open ? '' : 'folded'}" data-fold="lkopen">Not used in 30 days <span>${rest.length}</span></div>` : '');
+  };
   let last = null;
   for (const s of open) {
     if (s.bucket !== last) { h += section(s.bucket, SECTION[s.bucket], open.filter(x => x.bucket === s.bucket).length); last = s.bucket; }
     if (shown(s)) { NAV.push(s.id); h += sessionRow(s); }
   }
-  h += rqHtml() + fuHtml() + rtHtml();
+  h += rqHtml() + fuHtml() + rtHtml() + lkHtml();
+  if (!SEL.area) h = removedRows(SEL.agent) + h;
   if (done.length) { h += section('done', SECTION.done, done.length); done.filter(shown).forEach(s => { NAV.push(s.id); h += sessionRow(s); }); }
   if (!NAV.length && !list.length) h += `<div class="empty">Nothing waiting from this agent</div>`;
   const el = $('#list'); el.innerHTML = h;
+  wireUndo(el);
   el.querySelectorAll('[data-fold]').forEach(c => c.addEventListener('click', () => {
     const b = c.dataset.fold; folded = folded.includes(b) ? folded.filter(x => x !== b) : [...folded, b]; save('folded', folded); render();
   }));
@@ -870,7 +955,7 @@ function renderList() {
   if ((!CUR || !NAV.includes(CUR)) && NAV.length && window.innerWidth > 760) { CUR = NAV[0]; renderListSelection(); }
 }
 async function openSession(id) {
-  if (!id || /^(@[a-z0-9-]+:)?[frq]:/.test(id)) return;
+  if (!id || /^(@[a-z0-9-]+:)?[frql]:/.test(id)) return;
   const r = await api(`/api/sessions/${id}/open`, {});
   if (r && r.ok === false) toast("Couldn't find this session's window, and it is still running, so it wasn't opened again");
 }
@@ -940,13 +1025,16 @@ function renderRequest(d, q) {
   else d.innerHTML = `
     <button class="back quiet" id="back">‹ Back</button>
     <h1>${esc(q.title)}</h1>
-    <div class="meta">request from <b>${esc(q.from)}</b> to <b>${esc(a ? a.display_name : '')}</b> · sent ${esc(q.ago)} ago${q.status === 'started' ? ' · session started' : ''}</div>
+    <div class="meta">request from <b>${esc(q.from)}</b> to <b>${esc(a ? a.display_name : '')}</b> · sent ${esc(q.ago)} ago${q.run === 'running' ? ' · running in the background' : q.status === 'started' && !q.stuck ? ' · session started' : ''}</div>
     <div class="actions">
-      <button class="primary" id="rqStart" ${q.starts || q.starting ? 'disabled' : ''} title="${q.starts || q.starting ? 'It starts by itself; cancel that to start it by hand' : `Open a session in ${esc(a ? a.display_name : '')}, in plan mode, with this text quoted as a request from ${esc(q.from)}`}">${q.status === 'started' ? 'Start another session' : 'Start session'}</button>
-      ${q.session_id ? `<button id="rqOpen">Open its session</button>` : ''}
+      ${q.stuck && q.run_began && q.session_id ? `<button class="primary" id="rqRun" title="Go on in the session that did this run">Continue that run</button>` : ''}
+      <button ${q.stuck && q.run_began ? '' : 'class="primary"'} id="rqStart" ${q.starts || q.starting || q.run === 'running' ? 'disabled' : ''} title="${q.starts || q.starting ? 'It starts by itself; cancel that to start it by hand' : `Open a session in ${esc(a ? a.display_name : '')}, in plan mode, with this text quoted as a request from ${esc(q.from)}`}">${q.status === 'started' ? 'Start another session' : 'Start session'}</button>
+      ${q.session_id && !q.run ? `<button id="rqOpen">Open its session</button>` : ''}
       ${sender ? `<button id="rqSender" title="The session in ${esc(q.from)} that sent this">Open sender's session</button>` : ''}
-      <button id="rqDismiss" title="Remove it without starting anything">Dismiss</button>
+      <button id="rqDismiss" ${q.run === 'running' ? 'disabled' : ''} title="Remove it without starting anything">Dismiss</button>
     </div>
+    ${q.stuck ? `<div class="why">${esc(q.stuck)}</div>${q.run_said ? `<div class="msg">${esc(q.run_said)}</div>` : ''}` : ''}
+    ${q.auto ? `<div class="why">It starts by itself within a minute${DATA.links_paused ? ' once you resume: everything is paused now' : ''}, because of how you set this link.</div>` : ''}
     ${q.missed ? `<div class="why">${esc(q.missed)}</div>` : ''}
     ${q.starts ? `<div class="why">You approved the text below to start by itself ${esc(q.starts)}, in ${esc(MODE_LABEL[q.start_mode] || q.start_mode || '')} mode. To change it, cancel first. <button class="quiet" id="rqUntime">Cancel that</button></div>` : ''}
     ${q.starting ? `<div class="why">It is starting by itself now.</div>` : ''}
@@ -975,9 +1063,48 @@ function renderRequest(d, q) {
     if (r.error) toast(r.error);
     refresh(true);
   });
-  if (q.session_id) $('#rqOpen').addEventListener('click', () => openSession(q.session_id));
+  if ($('#rqRun')) $('#rqRun').addEventListener('click', async () => {
+    const r = await api('/api/requests/open', {id: q.id});
+    if (r.error || !r.ok) toast(r.error || "Couldn't open that run");
+    setTimeout(() => refresh(true), 1500);
+  });
+  if ($('#rqOpen')) $('#rqOpen').addEventListener('click', () => openSession(q.session_id));
   if (sender) $('#rqSender').addEventListener('click', () => openSession(q.from_session));
   $('#back').addEventListener('click', () => { detailOpen = false; render(); });
+}
+function renderLink(d, l) {
+  const ls = pairOf(l), key = ls[0].id;
+  if (d.dataset.lk === key && document.activeElement && document.activeElement.classList.contains('lklimit')) return;
+  d.dataset.lk = key;
+  const names = [linkName(ls[0], 'from'), linkName(ls[0], 'to')], both = ls.some(x => linkRoot(x, 'from') !== linkRoot(ls[0], 'from'));
+  const off = DATA.links_paused || (DATA.links_paused_on || []).length, lately = linkLately(ls);
+  d.innerHTML = `
+    <button class="back quiet" id="back">‹ Back</button>
+    <h1>${esc(names[0])} ${both ? '↔' : '→'} ${esc(names[1])}</h1>
+    <div class="meta">${esc(linkUse(ls) || 'not used')} in the last 30 days</div>
+    ${off ? `<div class="why">Paused: nothing starts by itself${DATA.links_paused ? '' : ' on ' + esc(DATA.links_paused_on.join(', '))}. <button class="quiet" data-resume="1">Resume</button></div>` : ''}
+    ${ls.map((x, i) => `<div class="way" data-link="${esc(x.id)}">
+      <h3 class="lkh">When ${esc(linkName(x, 'from'))} asks ${esc(linkName(x, 'to'))} <button class="quiet" data-remove="1" title="Take this permission away">Remove</button></h3>
+      <div class="note">${esc(x.note || 'No limit written on what may be asked.')}</div>
+      <div class="lvls">${Object.entries(LEVELS).map(([k, [name]]) => `<label class="lvl ${x.level === k ? 'on' : ''}"><input type="radio" name="lkLevel${i}" value="${k}" ${x.level === k ? 'checked' : ''}>${name}</label>`).join('')}</div>
+      <div class="about">${LEVELS[x.level][1]}${x.level === 'wait' ? '' : ` At most <input type="number" class="lklimit" min="1" max="100" value="${x.limit}"> a day; the rest wait for you.`}</div>
+    </div>`).join('')}
+    <h3 class="lkh">Lately</h3>
+    ${lately.map(x => `<div class="hist"><div><b>${esc(x.by)} ${x.kind === 'wake' ? 'woke it' : 'asked'}</b> · ${esc(x.ago)} ago · ${esc(x.how)}${x.alone ? ' · started by itself' : ''}</div><div class="ask">${esc(x.text)}</div>${x.result ? `<div class="res">${esc(x.result)}</div>` : ''}</div>`).join('') || '<div class="path">Nothing yet. Wake-ups are recorded from this version on.</div>'}
+    <div class="path">A wake-up starts a live talk at once, whatever is set here.</div>`;
+  d.querySelectorAll('.way').forEach(w => {
+    const set = async body => { const r = await api('/api/links/set', {id: w.dataset.link, ...body}); if (r.error) toast(r.error); delete d.dataset.lk; refresh(true); };
+    w.querySelectorAll('[type="radio"]').forEach(i => i.addEventListener('change', () => set({level: i.value})));
+    w.querySelector('[data-remove]').addEventListener('click', () => removeLink(ls.find(x => x.id === w.dataset.link)));
+    const n = w.querySelector('.lklimit'); if (n) n.addEventListener('change', () => { n.blur(); set({limit: Math.round(+n.value)}); });
+  });
+  const res = d.querySelector('[data-resume]'); if (res) res.addEventListener('click', () => pauseLinks(false));
+  $('#back').addEventListener('click', () => { detailOpen = false; render(); });
+}
+async function pauseLinks(on) {
+  const r = await api('/api/links/pause', {on});
+  if ((r.missed || []).length) toast(`Couldn't reach ${r.missed.join(', ')}, so it is not ${on ? 'paused' : 'resumed'} there`);
+  refresh(true);
 }
 function renderRoutine(d, r) {
   const a = agentOf(r.agent), L = r.last;
@@ -1041,6 +1168,8 @@ function renderDetail() {
   const q = (DATA.requests || []).find(x => x.id === CUR);
   if (q) { d.classList.toggle('open', detailOpen); return renderRequest(d, q); }
   delete d.dataset.rq;
+  const lk = (DATA.agent_links || []).find(x => x.id === CUR);
+  if (lk) { d.classList.toggle('open', detailOpen); return renderLink(d, lk); }
   const f = (DATA.followups || []).find(x => x.id === CUR);
   if (f) { d.classList.toggle('open', detailOpen); return renderFollowup(d, f); }
   const s = DATA.sessions.find(x => x.id === CUR);
@@ -1172,6 +1301,7 @@ function renderSettings() {
              sw('data-set="remote_control"', A.remote_control))
     + setRow('Check first', 'On Home, Claude reads what each waiting session last said, says what it needs from you, and suggests which to answer first. It uses your Claude plan: a quick Haiku call when sessions stop, and a Sonnet call to order them.',
              sw('data-set="triage"', A.triage))
+    + setRow('Pause requests that start by themselves', 'Stops new ones on every Mac. What is already running goes on.', sw('data-pause="1"', DATA && DATA.links_paused))
     + setRow('Morning sweep', 'Before your day starts, Claude reads the end of every open session on this Mac without resuming it. Finished ones are marked done and closed, the few that break something today if you don’t see them stay in Needs you with the reason, and the rest come back together at the return time. Running and blocked sessions, starred ones, reminders you set, and anything you were in during the last 30 minutes are left alone. It uses your Claude plan: a Sonnet call for every few sessions.',
              sw('data-set="sweep"', SET.sweep.on))
     + (SET.sweep.on ? setRow('Sweep at', 'If the Mac is asleep then, it sweeps when it wakes, until the return time.',
@@ -1204,6 +1334,7 @@ function renderSettings() {
     const n = Number(el.dataset.day), days = SET.sweep.sweep_days;
     saveSetting('sweep_days', days.includes(n) ? days.filter(x => x !== n) : [...days, n]);
   }));
+  const pz = $('[data-pause]', d); if (pz) pz.addEventListener('change', () => pauseLinks(pz.checked));
   const enter = (sel, act) => { const i = $(sel, d); if (i) i.addEventListener('keydown', e => { if (e.key === 'Enter') settingsAction($(`[data-act="${act}"]`, d)); }); };
   enter('#tgToken', 'connect'); enter('#tgCode', 'pair'); enter('#peerSsh', 'peer-add');
 }

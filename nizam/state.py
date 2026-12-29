@@ -23,6 +23,7 @@ from . import agents as agents_mod
 from . import followups as followups_mod
 from . import selfstart as selfstart_mod
 from . import groups as groups_mod
+from . import autorun as autorun_mod
 from . import requests as requests_mod
 from . import routines as routines_mod
 from . import osdep, providers
@@ -427,6 +428,10 @@ def needs_you(snap: dict) -> dict[str, dict]:
             # Keyed by the first run that found it, so the runs that find it again tell nobody.
             first = r["attention"].get("first_run_id") or r["attention"]["run_id"]
             out[f"{r['id']}:{first}"] = {**base, "label": r["name"], "title": what[:120] or "needs attention"}
+    for q in snap.get("requests", []):
+        if q.get("stuck"):
+            out[f"{q['id']}:stuck"] = {"kind": "request", "agent": q["agent"], "agent_name": names.get(q["agent"], ""),
+                                      "label": f"Request from {q['from']} needs you", "title": q["stuck"][:120], "target": q["id"]}
     return out
 
 
@@ -618,7 +623,8 @@ class Board:
             s["agent_name"] = agents[s["agent"]]["display_name"]
         limits = [{"provider": p.name, **asdict(l)} for p in providers.active() for l in p.limits(now)]
         return {"generated_at": now, "agents": sorted(agents.values(), key=lambda a: a["display_name"].lower()),
-                "sessions": sessions, "links": links, "limits": limits, "followups": followups, "routines": routines, "requests": requests, "prefs": self.persist.data["prefs"],
+                "sessions": sessions, "links": links, "limits": limits, "followups": followups, "routines": routines, "requests": requests,
+                "agent_links": autorun_mod.link_rows(now), "links_paused": autorun_mod.paused(), "prefs": self.persist.data["prefs"],
                 "sweep": self.persist.data.get("sweep"), "agent_order": self.persist.data.get("agent_order", []),
                 "groups": self.persist.data.get("groups", [])}
 

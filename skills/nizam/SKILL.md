@@ -194,7 +194,8 @@ done"). It clears itself when the session is marked done. Reply that it is starr
 ## Requests: handoffs between agents
 When something belongs to another agent's role, this agent can leave it a **request**. The user stays
 in the middle: a request is only queued, and the other agent sees it when the user starts a session
-from the board or asks that agent to check. Nothing is delivered on its own, and the only reply is a note the other agent may leave when it closes
+from the board or asks that agent to check. The exception is a link the user set on the board to answer or do
+the work by itself; `request send` says so when it applies. The only reply is a note the other agent may leave when it closes
 the request, which the user also delivers from the board.
 
 ### Leaving one
@@ -206,7 +207,9 @@ the request, which the user also delivers from the board.
 3. Run `nizam request send <peer> "<what>"` (or pipe longer text: `... send <peer> -`). Write it for a
    reader with none of this session's context: what happened, what you are asking for, by when, and
    the paths or links needed. First line is the title. 2000 characters at most.
-4. Tell the user you left it and with whom. If the send is refused, tell the user what it said; do not
+4. If it says the request starts by itself, `nizam request list` shows how it stands and the answer once there is
+   one. Look when you need it; do not wait in a loop, and do not send it again.
+5. Tell the user you left it and with whom. If the send is refused, tell the user what it said; do not
    retry under another name.
 
 ### Changing or taking back one you left
@@ -264,6 +267,10 @@ Each Mac reads its own `links.md`, so the line goes on the Mac the sending agent
 Mac could not be reached, tell the user and do not resend: the request may still have arrived. To write
 to a Mac that shows this one but that this one cannot reach, use the name `nizam doctor` prints there; the
 request waits here until that Mac collects it, and `wake` is refused.
+
+How much a link may do without the user (waits, answers only, does the work) is set by the user on the board,
+under an agent's *Connections*. A `# removed` line in
+`links.md` is a link the user took away there: do not add it back unless they ask. Never edit `levels.json`; if the user asks to change one, tell them where it is.
 
 A link is permission to send, nothing more: it gives no access to the other agent's files. A handle
 names a folder, so when an agent's folder moves, update its line.

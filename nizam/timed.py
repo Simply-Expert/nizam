@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import providers, reminders, remote, requests, selfstart, settings, terminal
+from . import autorun, providers, reminders, remote, requests, selfstart, settings, terminal
 
 TICK_SECS = 30
 LATE_LIMIT = 30 * 60       # a start this late has lost its moment, such as a maintenance window
@@ -43,6 +43,8 @@ class Timed:
                 why, sid = self._start(got)
                 if why:
                     requests.set_start(r["id"], None, missed=f"Not started at {when}: {why}", sid=sid or "")
+            self.board.invalidate()
+        if autorun.tick(clock()):
             self.board.invalidate()
         ahead = self._followups(clock)
         t = clock()

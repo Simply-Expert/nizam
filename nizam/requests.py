@@ -38,6 +38,7 @@ _HANDLE = r"[A-Za-z0-9][A-Za-z0-9_-]*"
 _AGENT = re.compile(rf"^({_HANDLE})\s*=\s*(.+?)(?:\s+—\s+(.*))?$")
 _ON_MAC = re.compile(r"^@([a-z0-9][a-z0-9-]*):(.+)$", re.I)
 _RID = re.compile(r"[0-9a-f]{8}")
+_REMOVED = re.compile(rf"^# removed \S+ \(([^)]*)\): ({_HANDLE}) -> ({_HANDLE})((?::.*)?)$")
 _LINK = re.compile(rf"^({_HANDLE})\s*->\s*(.+)$")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 _FENCE = re.compile(r"<\s*/\s*(request|reply|talk)", re.I)
@@ -80,6 +81,46 @@ class Links:
         return out
 
 
+def _edit_links(lines: list[str]) -> None:
+    path = LINKS_FILE.resolve()
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    osdep.replace(tmp, path)
+
+
+def remove_link(src: str, to: str, kept: str) -> None:
+    """Take one link out of links.md, leaving it there as a comment so it can come back as it was."""
+    out, note, at = [], None, 0
+    for line in LINKS_FILE.read_text(encoding="utf-8").splitlines():
+        m = _LINK.match(line.strip())
+        targets, _, words = m.group(2).partition(":") if m else ("", "", "")
+        names = [n.strip() for n in targets.split(",")]
+        if not m or m.group(1).lower() != src or to not in [n.lower() for n in names]:
+            out.append(line)
+            continue
+        note = words.strip()
+        rest = [n for n in names if n.lower() != to]
+        if rest:
+            out.append(f"{m.group(1)} -> {', '.join(rest)}" + (f": {note}" if note else ""))
+        at = len(out)
+    if note is None:
+        raise ValueError("That link is not in links.md any more")
+    out.insert(at, f"# removed {time.strftime('%Y-%m-%d')} ({kept}): {src} -> {to}" + (f": {note}" if note else ""))
+    _edit_links(out)
+
+
+def restore_link(src: str, to: str) -> str:
+    """Put back the link removed last; what was kept beside it."""
+    lines = LINKS_FILE.read_text(encoding="utf-8").splitlines()
+    for i in range(len(lines) - 1, -1, -1):
+        m = _REMOVED.match(lines[i])
+        if m and (m.group(2), m.group(3)) == (src, to):
+            lines[i] = f"{src} -> {to}{m.group(4)}"
+            _edit_links(lines)
+            return m.group(1)
+    raise ValueError("That link was not removed here, or it has been cleaned out of links.md")
+
+
 def load_links() -> Links:
     agents: dict[str, Peer] = {}
     links: dict[str, dict[str, str]] = {}
@@ -114,25 +155,43 @@ def _append(ev: dict) -> None:
         f.write(json.dumps({"ts": time.time(), **ev}, ensure_ascii=False) + "\n")
 
 
-_cache: tuple[tuple[float, int], dict[str, dict]] | None = None
+_cache: tuple[tuple[float, int], dict[str, dict], dict[str, dict]] | None = None
 
 
 def index() -> dict[str, dict]:
     """Request id -> its merged record, in the order they were sent."""
+    return _read()[0]
+
+
+def talks() -> list[dict]:
+    """The times an agent here woke a peer to talk, in order, each with when it was ended if it was."""
+    return list(_read()[1].values())
+
+
+def _read() -> tuple[dict[str, dict], dict[str, dict]]:
     global _cache
     try:
         st = LOG_FILE.stat()
     except OSError:
-        return {}
+        return {}, {}
     key = (st.st_mtime, st.st_size)
     if _cache and _cache[0] == key:
-        return _cache[1]
+        return _cache[1], _cache[2]
     out: dict[str, dict] = {}
+    woken: dict[str, dict] = {}
     with open(LOG_FILE, encoding="utf-8", errors="ignore") as f:
         for line in f:
             try:
                 ev = json.loads(line)
             except ValueError:
+                continue
+            tid = ev.get("talk") if isinstance(ev, dict) else None
+            if isinstance(tid, str):
+                if ev.get("event") == "woke":
+                    woken[tid] = {"id": tid, "from": ev.get("from"), "to": ev.get("to"), "topic": str(ev.get("topic") or ""),
+                                  "at": ev.get("ts") or 0}
+                elif tid in woken:
+                    woken[tid]["ended"] = ev.get("ts") or 0
                 continue
             rid = ev.get("id") if isinstance(ev, dict) else None
             if not isinstance(rid, str) or not rid:
@@ -157,12 +216,16 @@ def index() -> dict[str, dict]:
                 if out[rid]["start_at"]:
                     out[rid].update(approved_at=ev.get("ts") or 0, start_mode=ev.get("mode"),
                                     approved_body=text if isinstance(text, str) else None)
+            elif rid in out and ev.get("event") == "auto":
+                out[rid]["auto"] = ev.get("auto")
+            elif rid in out and ev.get("event") == "run":
+                out[rid]["run"] = {**out[rid].get("run", {}), **{k: v for k, v in ev.items() if k not in ("ts", "event", "id")}}
             elif rid in out and ev.get("event") == "reply":
                 out[rid]["reply"] = ev.get("state")
                 if ev.get("session_id"):
                     out[rid]["sessions"].append(ev["session_id"])
-    _cache = (key, out)
-    return out
+    _cache = (key, out, woken)
+    return out, woken
 
 
 def is_open(r: dict, now: float | None = None) -> bool:
@@ -197,6 +260,8 @@ def send(cwd: Path, to: str, body: str) -> dict:
 def _may_send(root: Path, to: str, body: str, replacing: str = "") -> tuple[str, Peer, str | None]:
     if os.environ.get("NIZAM_ROUTINE"):
         raise Refused("a routine cannot send requests")
+    if os.environ.get("NIZAM_REQUEST"):
+        raise Refused("this run was started by a request, so it cannot send one; say what is needed instead")
     if not body:
         raise Refused("the request is empty")
     me, peer = _peer(root, to)
@@ -212,13 +277,16 @@ def _may_send(root: Path, to: str, body: str, replacing: str = "") -> tuple[str,
 
 
 def _send(root: Path, to: str, body: str) -> dict:
+    from . import autorun
     me, peer, session = _may_send(root, to, body)
+    auto = autorun.ticket(me, peer)
     ev = {"event": "sent", "id": uuid.uuid4().hex[:8], "from": me, "from_root": str(root),
-          "from_session": session, "to": to, "to_root": str(peer.root), "body": body}
+          "from_session": session, "to": to, "to_root": str(peer.root), "body": body,
+          **({"auto": auto} if auto else {})}
     if peer.mac and not _reachable(peer):
         ev.update(to_root=f"@{peer.mac}:{peer.root}", pickup=True)
     elif peer.mac:
-        there = _ask(peer, ["api", "requests", "deliver"], {k: ev[k] for k in (*_SENT_KEYS, "id")}, retry=True)
+        there = _ask(peer, ["api", "requests", "deliver"], {k: ev[k] for k in (*_SENT_KEYS, "id", "auto") if k in ev}, retry=True)
         ev["to_root"] = f"@{peer.mac}:{there.get('to_root') or peer.root}"
     _append(ev)
     return ev
@@ -303,6 +371,7 @@ def _ask(peer: Peer, parts: list[str], body: dict, **how) -> dict:
 
 def deliver(body: dict, sent_at: float | None = None) -> dict:
     """Keep a request an agent on another Mac sent; the same id again changes nothing."""
+    from . import autorun
     ev = {k: str(body.get(k) or "") for k in (*_SENT_KEYS, "id")}
     ev["body"], ev["from_root"] = clean(ev["body"]), clean(ev["from_root"])[:1000]
     if not (_RID.fullmatch(ev["id"]) and ev["body"] and ev["from_root"]
@@ -315,7 +384,8 @@ def deliver(body: dict, sent_at: float | None = None) -> dict:
                        and r["to_root"] == ev["to_root"] and is_open(r)]
             if len(waiting) >= MAX_OPEN_PER_LINK:
                 raise Full(f"{len(waiting)} requests to '{ev['to']}' are still waiting")
-            _append({"event": "sent", **ev, "remote": True, **({} if sent_at is None else {"ts": sent_at})})
+            auto = autorun.received(body.get("auto"))
+            _append({"event": "sent", **ev, "remote": True, **({"auto": auto} if auto else {}), **({} if sent_at is None else {"ts": sent_at})})
     return ev
 
 
@@ -331,9 +401,13 @@ def remote_root(folder: str) -> Path:
 def handed(now: float | None = None) -> list[dict]:
     """How the requests other Macs sent here stand, for their Nizams to keep up with."""
     now = now or time.time()
-    return [{"id": r["id"], "status": r["status"], "by": r.get("by"), "note": r.get("note")}
-            for r in index().values() if r.get("remote") and r["status"] != "sent"
+    return [_ending(r) for r in index().values() if r.get("remote") and r["status"] != "sent"
             and now - max(r["sent_at"], r.get("noted_at") or 0) < 2 * EXPIRE_AFTER]
+
+
+def _ending(r: dict) -> dict:
+    return {"id": r["id"], "status": r["status"], "by": r.get("by"), "note": r.get("note"),
+            **({"alone": True} if (r.get("run") or {}).get("answered") else {})}
 
 
 def sync(mac: str, rows: list) -> None:
@@ -348,23 +422,27 @@ def sync(mac: str, rows: list) -> None:
         if r["status"] == row["status"] or r["status"] not in (*OPEN, "withdrawn"):
             continue
         note = clean(row["note"]) if isinstance(row.get("note"), str) else ""
+        if row.get("alone") is True and not r.get("run"):
+            set_run(r["id"], state="there", answered=True)
         set_status(r["id"], row["status"], by=str(row.get("by") or "user"), **({"note": note} if note else {}))
 
 
 def outbox(mac: str, now: float | None = None) -> list[dict]:
     """Requests from here to agents on that Mac, for it to collect and say how they end."""
+    from . import autorun
     now = now or time.time()
     pre = f"@{mac}:"
     # A withdrawn one goes without its sent_at, so a Nizam too old to know the status skips it.
     return [{"id": r["id"], "from_root": r["from_root"], "status": "withdrawn"} if r["status"] == "withdrawn" else
             {**{k: r[k] for k in ("id", "from", "from_root", "to", "body", "sent_at", "status")},
-             "to_root": r["to_root"][len(pre):]}
+             **({"auto": auto} if (auto := autorun.standing(r)) else {}), "to_root": r["to_root"][len(pre):]}
             for r in index().values() if r["to_root"].startswith(pre)
             and (r["status"] in OPEN or (r["status"] == "withdrawn" and r.get("pickup"))) and now - r["sent_at"] < 2 * EXPIRE_AFTER]
 
 
 def collect(rows: list, now: float | None = None) -> list[dict]:
     """Keep what another Mac's outbox has for agents here; what to tell it of how the others stand."""
+    from . import autorun
     now = now or time.time()
     out = []
     for row in rows if isinstance(rows, list) else []:
@@ -376,7 +454,7 @@ def collect(rows: list, now: float | None = None) -> list[dict]:
             except Refused:
                 r = index()[row["id"]]
                 if r.get("remote") and r["status"] != "sent":
-                    out.append({"id": r["id"], "status": r["status"], "by": r.get("by"), "note": r.get("note")})
+                    out.append(_ending(r))
             continue
         sent_at = row.get("sent_at")
         if type(sent_at) not in (int, float) or not math.isfinite(sent_at):
@@ -384,7 +462,11 @@ def collect(rows: list, now: float | None = None) -> list[dict]:
         r = index().get(row["id"])
         if r:
             if r.get("remote") and r["status"] != "sent" and r["status"] != row.get("status"):
-                out.append({"id": r["id"], "status": r["status"], "by": r.get("by"), "note": r.get("note")})
+                out.append(_ending(r))
+            elif r.get("remote") and r["status"] == "sent" and r.get("auto") and not r.get("run"):
+                lower = autorun.lowered(r["auto"], row.get("auto"))
+                if lower != r["auto"]:
+                    _append({"event": "auto", "id": r["id"], "auto": lower})
             continue
         sent_at = min(sent_at, now)
         if now - sent_at >= EXPIRE_AFTER:
@@ -413,6 +495,8 @@ def talk_peer(cwd: Path, to: str) -> tuple[str, Peer]:
     """This agent's handle and the peer it may wake to talk with live."""
     if os.environ.get("NIZAM_ROUTINE"):
         raise Refused("a routine cannot wake another agent")
+    if os.environ.get("NIZAM_REQUEST"):
+        raise Refused("this run was started by a request, so it cannot wake another agent")
     me, peer = _peer(find_agent_root(cwd.resolve()), to.strip().lower())
     if peer.mac and not _reachable(peer):
         raise Refused(f"'{peer.handle}' is on {peer.mac}, which this Mac cannot wake; leave it a request instead")
@@ -422,6 +506,16 @@ def talk_peer(cwd: Path, to: str) -> tuple[str, Peer]:
 def wake_remote(me: str, peer: Peer, topic: str, mode: str) -> dict:
     return _ask(peer, ["api", "requests", "talk"], {"from": me, "root": str(peer.root), "topic": topic, "mode": mode},
                 timeout=90)
+
+
+def note_wake(me: str, to: str, topic: str) -> None:
+    _append({"event": "woke", "talk": uuid.uuid4().hex[:8], "from": me, "to": to, "topic": topic})
+
+
+def note_sleep(me: str, to: str) -> None:
+    for t in talks():
+        if t["from"] == me and t["to"] == to and not t.get("ended"):
+            _append({"event": "slept", "talk": t["id"]})
 
 
 def sleep_remote(me: str, peer: Peer) -> bool:
@@ -440,6 +534,11 @@ def talk_prompt(me: str, body: str) -> str:
 
 def set_status(rid: str, status: str, by: str, **extra) -> None:
     _append({"event": "status", "id": rid, "status": status, "by": by, **extra})
+
+
+def set_run(rid: str, **fields) -> None:
+    """How a request that started by itself in the background is going."""
+    _append({"event": "run", "id": rid, **fields})
 
 
 def set_reply(rid: str, state: str, **extra) -> None:
@@ -476,7 +575,8 @@ def claim(r: dict, now: float) -> dict | None:
         if not osdep.try_lock(fh):
             return None
         cur = index().get(r["id"])
-        if not cur or cur["status"] != "sent" or cur.get("start_at") != r["start_at"] or not is_open(cur, now):
+        if not cur or cur["status"] != "sent" or cur.get("start_at") != r.get("start_at") or not is_open(cur, now) \
+                or cur.get("run") or now - (cur.get("claimed") or 0) < CLAIM_SECS:
             return None
         set_start(r["id"], None, claimed=now)
         return index()[r["id"]]
@@ -492,6 +592,14 @@ def timer_holds(r: dict, now: float | None = None) -> str:
     return "It is starting by itself right now" if now - (r.get("claimed") or 0) < CLAIM_SECS else ""
 
 
+def on_other_mac(r: dict) -> bool:
+    return bool(_ON_MAC.match(r["to_root"]))
+
+
+def quoted(text: str) -> str:
+    return _FENCE.sub(r"(/\1", clean(text))
+
+
 def timed(now: float | None = None) -> list[dict]:
     """Requests for agents on this Mac that are approved to start by themselves, soonest first."""
     return sorted((r for r in index().values() if r["status"] == "sent" and r.get("start_at")
@@ -505,9 +613,13 @@ def done(cwd: Path, rid: str, note: str = "") -> dict:
     if not r or r["to_root"] != str(root):
         raise Refused(f"no request '{rid}' for this agent")
     if r["status"] in OPEN:
+        if note and (r.get("run") or {}).get("state") == "running":
+            set_run(rid, answered=True)
         set_status(rid, "done", by="agent", **({"note": note} if note else {}))
     elif note:
         raise Refused(f"request '{rid}' is already closed, so the note was not kept; tell the user instead")
+    if (r.get("run") or {}).get("state") == "stuck":
+        set_run(rid, state="taken")
     return r
 
 
@@ -557,6 +669,7 @@ def ago(secs: float) -> str:
 
 
 def board_rows(now: float) -> list[dict]:
+    from . import autorun
     rows = []
     for r in index().values():
         if has_reply(r, now) and not r.get("remote"):
@@ -566,7 +679,9 @@ def board_rows(now: float) -> list[dict]:
                          "title": (r["note"].splitlines() or [""])[0][:120], "body": r["note"],
                          "asked": r["body"], "status": r["status"], "session_id": r.get("session_id"),
                          "ago": ago(age), "age": "fresh"})
-        if not is_open(r, now) or _ON_MAC.match(r["to_root"]):
+        run = r.get("run") or {}
+        stuck = run.get("state") == "stuck" and r["status"] != "dismissed"
+        if not (is_open(r, now) or stuck) or _ON_MAC.match(r["to_root"]):
             continue
         age = now - r["sent_at"]
         lines = r["body"].splitlines() or [""]
@@ -581,5 +696,9 @@ def board_rows(now: float) -> list[dict]:
                      **({"starts": reminders.label(r["start_at"], now), "start_mode": r.get("start_mode")}
                         if waiting and r.get("start_at") else {}),
                      **({"starting": True} if taken else {}),
+                     **({"auto": r["auto"]["level"]} if waiting and autorun.may_start(r) else {}),
+                     **({"run": run["state"], "run_level": run.get("level"), "run_ago": ago(now - run["started"])} if run else {}),
+                     **({"stuck": run.get("reason") or "It stopped.", "run_said": run.get("summary") or "", "run_began": bool(run.get("log")),
+                         "run_at": run.get("ended")} if stuck else {}),
                      **({"missed": r.get("missed") or lost} if waiting and (r.get("missed") or lost) else {})})
     return rows

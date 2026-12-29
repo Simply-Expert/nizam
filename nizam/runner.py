@@ -29,10 +29,7 @@ RETRY_DELAY = 60
 LOG_KEEP_DAYS = 30
 POLL = 2.0
 
-HEADLESS = (
-    "You are running unattended as the scheduled routine \"{name}\". Nobody is watching and nobody "
-    "can answer you: never ask a question, never wait for confirmation, never offer options to choose "
-    "from. Do the work the routine describes. If something blocks you, say exactly what it was and stop.\n"
+ENDING = (
     "Your reply must end with one final line, exactly one of:\n"
     "`OUTCOME: COMPLETE` when the routine's work was done;\n"
     "`OUTCOME: NO_CHANGE` when you checked and there was nothing to do;\n"
@@ -40,6 +37,11 @@ HEADLESS = (
     "see or decide, said in one line;\n"
     "`OUTCOME: INCOMPLETE - <reason>` when the work was not done."
 )
+HEADLESS = (
+    "You are running unattended as the scheduled routine \"{name}\". Nobody is watching and nobody "
+    "can answer you: never ask a question, never wait for confirmation, never offer options to choose "
+    "from. Do the work the routine describes. If something blocks you, say exactly what it was and stop.\n"
+) + ENDING
 SAME_AGAIN = (
     "\nYour last run ended with `OUTCOME: NEEDS_ATTENTION - {line}`. If this run finds that same thing and "
     "nothing else, end with that line again, word for word: the user then sees one finding with a count, "
@@ -154,8 +156,8 @@ def _watch(proc: subprocess.Popen, timeout: int, log: Path, on_line) -> tuple[bo
     return timed_out, slept
 
 
-def _timeout_note(r: R.Routine, slept: float) -> str:
-    limit = f"{r.timeout // 60} min" if r.timeout >= 120 else f"{r.timeout}s"
+def _timeout_note(timeout: int, slept: float) -> str:
+    limit = f"{timeout // 60} min" if timeout >= 120 else f"{timeout}s"
     return f"Stopped after the {limit} limit" + (f" (not counting {int(slept // 60)} min the Mac slept)." if slept else ".")
 
 
@@ -176,7 +178,7 @@ def _script(r: R.Routine, env: dict, log: Path) -> dict:
     if reason:
         out = f"{reason}\n\n{out}"
     if status == "timed_out":
-        summary = _timeout_note(r, slept) + (f"\n\n{out}" if out else "")
+        summary = _timeout_note(r.timeout, slept) + (f"\n\n{out}" if out else "")
     elif status == "errored":
         summary = f"Exit code {proc.returncode}.\n\n{out}" if out else f"Exit code {proc.returncode}, no output."
     else:
@@ -199,15 +201,21 @@ def _wait_for_network(limit: float = 90) -> None:
 
 
 def _attempt(r: R.Routine, p: Provider, exe: str, env: dict, log: Path) -> dict:
-    sid = str(uuid.uuid4()) if p.takes_session_id else None
     again = R.standing_finding(r.id)
+    return headless(p, exe, r.cwd, env, log, str(uuid.uuid4()) if p.takes_session_id else None,
+                    HEADLESS.format(name=r.name) + (SAME_AGAIN.format(line=again) if again else ""),
+                    r.prompt, r.meta, r.timeout)
+
+
+def headless(p: Provider, exe: str, cwd: Path, env: dict, log: Path, sid: str | None, system: str, text: str,
+             meta: dict, timeout: int) -> dict:
+    """One unattended Claude run and how it ended, by its OUTCOME line."""
     cmd, prompt = p.headless_command(
-        exe, sid, HEADLESS.format(name=r.name) + (SAME_AGAIN.format(line=again) if again else ""),
-        f"Current date/time: {datetime.now().astimezone():%Y-%m-%d %H:%M %Z (%A)}\n\n{r.prompt}\n", r.meta)
+        exe, sid, system, f"Current date/time: {datetime.now().astimezone():%Y-%m-%d %H:%M %Z (%A)}\n\n{text}\n", meta)
     cmd = [*osdep.cli_argv(cmd[0]), *cmd[1:]]
 
     started = time.time()
-    proc = subprocess.Popen(cmd, cwd=str(r.cwd), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, errors="replace", **osdep.BACKGROUND)
     assert proc.stdin
     results: list = []
@@ -234,13 +242,13 @@ def _attempt(r: R.Routine, p: Provider, exe: str, env: dict, log: Path) -> dict:
             pass
 
     threading.Thread(target=feed, daemon=True).start()
-    timed_out, slept = _watch(proc, r.timeout, log, on_line)
+    timed_out, slept = _watch(proc, timeout, log, on_line)
 
     result = results[-1] if results else None
     outcome, reason, body = R.parse_outcome(result.text if result else "")
     status = R.decide_status(timed_out, proc.returncode, bool(result and result.is_error), outcome)
     if status == "timed_out":
-        summary = _timeout_note(r, slept)
+        summary = _timeout_note(timeout, slept)
     elif status == "errored":
         summary = body or "\n".join(tail) or f"{p.cli} exited with code {proc.returncode}"
     else:
@@ -249,6 +257,17 @@ def _attempt(r: R.Routine, p: Provider, exe: str, env: dict, log: Path) -> dict:
             **({"finding": reason} if status == R.ATTENTION else {}),
             "duration": int(time.time() - started), "slept": int(slept),
             "cost": result.cost if result else None, "turns": result.turns if result else None}
+
+
+def agent_lock(root: Path):
+    """This agent's turn to run something unattended; None when another run held it for too long."""
+    return _lock(R.LOCKS_DIR / f"agent-{hashlib.md5(str(root).encode()).hexdigest()[:12]}.lock", AGENT_WAIT)
+
+
+def trim_logs(folder: Path) -> None:
+    for old in folder.iterdir():
+        if time.time() - old.stat().st_mtime > LOG_KEEP_DAYS * 86400:
+            old.unlink(missing_ok=True)
 
 
 def run(path: str, scheduled: bool = False) -> int:
@@ -273,8 +292,7 @@ def run(path: str, scheduled: bool = False) -> int:
     own = _lock(R.LOCKS_DIR / f"{r.id}.lock", 0)
     if not own:
         return finish("skipped", "The previous run of this routine is still going.", 0)
-    agent_key = hashlib.md5(str(r.agent_root).encode()).hexdigest()[:12]
-    turn = _lock(R.LOCKS_DIR / f"agent-{agent_key}.lock", AGENT_WAIT)
+    turn = agent_lock(r.agent_root)
     if not turn:
         return finish("skipped", "Another routine of this agent ran for over an hour; gave up waiting.", 0)
 
@@ -292,9 +310,7 @@ def run(path: str, scheduled: bool = False) -> int:
 
     log_dir = R.LOGS_DIR / r.id
     log_dir.mkdir(parents=True, exist_ok=True)
-    for old in log_dir.iterdir():
-        if time.time() - old.stat().st_mtime > LOG_KEEP_DAYS * 86400:
-            old.unlink(missing_ok=True)
+    trim_logs(log_dir)
     log = log_dir / f"{run_id}.{'log' if r.command else 'jsonl'}"
     base.update(started=time.time(), log=str(log))
     R.record({**base, "status": "running"})

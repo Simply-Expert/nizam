@@ -261,7 +261,7 @@ finance") or when you type the command:
 ## Requests
 
 One agent can leave a request for another: finance notices a contract clause, and leaves it for legal.
-You stay in the middle. A request is only queued; the board shows it under the receiving agent, and
+You stay in the middle unless you decide otherwise for a link (below). A request is only queued; the board shows it under the receiving agent, and
 that agent sees it when you press Start session or ask it to check (`nizam request list`). Nothing is
 delivered on its own.
 
@@ -313,6 +313,27 @@ rest of requests, that is routing and not a sandbox, since every agent runs as y
 awake on power until then; a start more than 30 minutes late is not run, and the request goes back to
 waiting, marked as not started. While a time is set, the text is fixed and Start is off: cancel it to
 change either.
+
+**Links that need you less.** Each agent's page lists its *Connections*: the agents it can ask or be asked by. Open one
+to see what passed between the two lately, wake-ups included, and to choose, for each direction, what requests may do:
+
+- *Waits for you*: as above. Every link starts here.
+- *Answers only*: a background run looks into it and replies. It cannot edit files, and anything that would
+  ask your permission is refused. Commands and tools you already allowed in Claude Code's settings still work,
+  so keep that list tight.
+- *Does the work*: a background run does it, in the mode set under *New sessions start in*, within the
+  receiving agent's own instructions.
+
+**Remove** next to a direction takes that permission away: no more requests or wake-ups that way. **Undo** puts it
+back as it was, and the line stays in `links.md` as a comment. New links are still added in `links.md`.
+
+No window opens. A run that needs a decision, fails or runs out of time (30 minutes) comes to *Home* with the
+reason, and **Continue that run** picks it up. An answer waits on the board until the asking agent lists its
+requests or you handle it. Only requests sent after you raise a link are covered; lowering it, or removing the link, counts at once
+(on another Mac, the next time the two talk).
+Each link has a daily limit (3 unless you change it), an agent does one such run at a time, and a run cannot send
+requests or wake anyone. *Settings → Pause requests that start by themselves* stops new ones on every Mac. The level is
+kept in `~/.nizam/requests/levels.json` on the sending agent's Mac. Between two Macs, both need this version.
 
 When two agents need to work something out now, one can wake the other instead
 (`nizam request wake <peer> "<topic>"`) and talk to it through Claude Code's own messages between

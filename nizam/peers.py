@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 from functools import lru_cache
+from pathlib import Path
 
 from . import osdep, requests, terminal
 from .paths import NIZAM_DIR, STATE_FILE
@@ -37,7 +38,7 @@ SEEN_EVERY = 3600
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10",
             "-o", "ServerAliveCountMax=3"]
 FORWARDED = {("sessions",), ("start",), ("agents", "set"), ("agents", "wake"), ("agents", "sleep"),
-             ("routines",), ("requests",), ("followups",)}
+             ("routines",), ("requests",), ("followups",), ("links", "set"), ("links", "remove"), ("links", "restore")}
 _peers: dict[str, "Peer"] = {}
 _lock = threading.Lock()
 
@@ -301,6 +302,12 @@ def _rows(name: str, rows: list[dict], keys: tuple[str, ...]) -> list[dict]:
     return out
 
 
+def _link_root(name: str, root: str) -> str:
+    """Where a link of that Mac leads, as this board names it: often back to an agent here."""
+    mine = prefix(my_name())
+    return str(Path(root[len(mine):]).expanduser()) if root.startswith(mine) else root if root.startswith("@") else _pre(name, root)
+
+
 def merge(snap: dict, now: float | None = None) -> dict:
     """The local board with every reachable peer's cards added, and peers' status for the page."""
     now = now or time.time()
@@ -329,6 +336,10 @@ def merge(snap: dict, now: float | None = None) -> dict:
             for r in _rows(n, b.get("routines", []), ("id", "agent", "cwd", "file"))]
         snap["requests"] = snap.get("requests", []) + _rows(n, b.get("requests", []),
                                                             ("id", "agent", "cwd", "from_root", "session_id"))
+        snap["agent_links"] = snap.get("agent_links", []) + [
+            {**r, "machine": n, "id": _pre(n, r["id"]), "from_root": _pre(n, r["from_root"]), "to_root": _link_root(n, r["to_root"])}
+            for r in b.get("agent_links", [])]
+        snap["links_paused_on"] = snap.get("links_paused_on", []) + ([n] if b.get("links_paused") else [])
         snap["agent_order"] = snap.get("agent_order", []) + [
             _pre(n, r) for r in b.get("agent_order", []) if _pre(n, r) not in snap.get("agent_order", [])]
     return snap

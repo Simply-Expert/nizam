@@ -1,6 +1,7 @@
 """Home: what is fresh and waits on the person as one ordered queue, with what routines did lately and what comes next.
 
-Follow-ups and requests can sit for days, so they live on their own page, not here."""
+Follow-ups and requests can sit for days, so they live on their own page, not here. A request that ran by
+itself and stopped is here: work was under way."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
@@ -44,6 +45,9 @@ def _queue(snap: dict, tri: dict) -> list[dict]:
     for r in snap.get("routines", []):
         if r["failing"] or r["attention"]:
             rows.append(((True, ROUTINE, not r["failing"], r["name"]), {"id": r["id"], "kind": "routine"}))
+    for q in snap.get("requests", []):
+        if q.get("stuck"):
+            rows.append(((True, ROUTINE, True, q["title"]), {"id": q["id"], "kind": "request"}))
     return [item for _, item in sorted(rows, key=lambda r: r[0])]
 
 

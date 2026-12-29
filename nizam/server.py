@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import home, osdep, peers, reminders, routines, selfstart, settings, sweep, telegram, terminal, timed, triage
+from . import autorun, home, osdep, peers, reminders, routines, selfstart, settings, sweep, telegram, terminal, timed, triage
 from .agents import display_path, load_agent
 from .paths import PORT_FILE, ensure_dirs
 from .state import LOOKBACK, Board
@@ -246,6 +246,28 @@ class Handler(BaseHTTPRequestHandler):
             b.invalidate()
             return self._json({"ok": True})
 
+        if parts == ["api", "links", "set"]:
+            try:
+                r = autorun.set_rule(str(body.get("id") or ""), body.get("level"), body.get("limit"))
+            except ValueError as e:
+                return self._json({"error": str(e)}, 400)
+            b.invalidate()
+            return self._json({"ok": True, **r})
+
+        if parts in (["api", "links", "remove"], ["api", "links", "restore"]):
+            try:
+                (autorun.remove if parts[2] == "remove" else autorun.restore)(str(body.get("id") or ""))
+            except (OSError, ValueError) as e:
+                return self._json({"error": str(e)}, 400)
+            b.invalidate()
+            return self._json({"ok": True})
+
+        if parts == ["api", "links", "pause"]:
+            on = bool(body.get("on"))
+            missed = autorun.pause(on) if peer else autorun.pause_everywhere(on)
+            b.invalidate()
+            return self._json({"ok": True, "missed": missed or []})
+
         if parts == ["api", "sweep", "run"]:
             sw = sweep.get()
             if not sw:
@@ -431,6 +453,23 @@ class Handler(BaseHTTPRequestHandler):
                 requests.set_reply(r["id"], "dismissed")
                 b.invalidate()
                 return self._json({"ok": True})
+            if parts[2] == "open" and r.get("session_id") and (r.get("run") or {}).get("log"):
+                if autorun.running(r):
+                    return self._json({"error": "It is still running; wait until it ends"}, 409)
+                s = self._session(r["session_id"])
+                if peer:
+                    res = self._attach(s, r["session_id"], r["to_root"], prefs)
+                elif s and s["live"]:
+                    res = {"ok": bool(terminal.open_session(s, term, False, terminal.remote_for(prefs)))}
+                else:
+                    res = {"ok": bool(terminal.resume(r["session_id"], r["to_root"], False, term))}
+                if res["ok"] and q.get("stuck"):
+                    # In your hands now: the session waits on you, not the request.
+                    requests.set_run(r["id"], state="taken")
+                    b.invalidate()
+                return self._json(res)
+            if autorun.running(r) and parts[2] != "open":
+                return self._json({"error": "It is running in the background; wait until it ends"}, 409)
             if parts[2] == "start":
                 if not Path(r["to_root"]).is_dir():
                     return self._json({"error": "That agent's folder is missing"}, 400)
@@ -450,6 +489,8 @@ class Handler(BaseHTTPRequestHandler):
                                          remote=terminal.remote_for(prefs, f"From {r['from']}: {q['title']}"[:90]))
                     requests.set_status(r["id"], "started", by="user", session_id=sid,
                                         **({"edited": text} if text != r["body"] else {}))
+                    if q.get("stuck"):
+                        requests.set_run(r["id"], state="taken")
                 if sid:
                     b.persist.rename(sid, f"From {r['from']}: {q['title']}"[:90])
                 b.invalidate()
