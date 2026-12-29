@@ -2,6 +2,20 @@
 
 The newest release is at the top.
 
+## 0.8.1 · 29 Dec 2026
+
+- **See which agents work together.** Each agent's page now lists its *Connections*: who can ask it, whom
+  it can ask, and what passed between them lately. Wake-ups are recorded from this version on.
+- **You choose what happens when one agent asks another**, for each direction: it *waits for you* (as
+  before, and still the default), it *answers only*, or it *does the work* in the background within its
+  own rules. Each has a daily limit. *Answers only* cannot edit files, but commands you already allowed in
+  Claude Code still work.
+- **You hear about background work only when it needs you.** A run that stops or needs a decision shows on
+  *Home* with the reason, and **Continue that run** picks it up. *Settings → Pause requests that start by
+  themselves* stops new ones on every Mac.
+- **Remove a connection from the board**, with **Undo**. New ones are still added in `links.md`.
+- Between two Macs, update Nizam on both. Until then, requests to the older one wait for you.
+
 ## 0.8.0 · 28 Dec 2026
 
 - **A follow-up can start by itself.** When you agreed to the work in a session, or one of the agent's
