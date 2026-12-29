@@ -241,10 +241,11 @@ class AutoRun(unittest.TestCase):
 
     def test_every_module_can_be_the_first_one_loaded(self):
         root = Path(A.__file__).parent
-        names = [f"nizam.{p.stem}" for p in root.glob("*.py") if not p.stem.startswith("__") and p.stem not in ("app", "hook")]
-        # The menu bar app needs a Mac; it starts with chip.
+        names = [f"nizam.{p.stem}" for p in root.glob("*.py") if not p.stem.startswith("__") and p.stem != "hook"]
         code = ("import importlib, sys\nfor n in sys.argv[1:]:\n    for m in [m for m in sys.modules if m.split('.')[0] == 'nizam']:\n"
-                "        del sys.modules[m]\n    importlib.import_module(n)")
+                "        del sys.modules[m]\n    try:\n        importlib.import_module(n)\n"
+                # What draws on screen needs libraries only a set-up Mac or Windows has.
+                "    except ModuleNotFoundError as e:\n        if e.name.startswith('nizam'):\n            raise")
         r = subprocess.run([sys.executable, "-c", code, *names], cwd=root.parent, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr[-800:])
 
